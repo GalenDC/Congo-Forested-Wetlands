@@ -1,0 +1,2697 @@
+---
+title: "(Updated) A first look at the seasonally flooded forests of the northern Republic of Congo"
+author: "Galen Costomiris"
+date: "`r Sys.Date()`"
+output: 
+  html_document: 
+    fig_width: 8
+    fig_height: 6
+    fig_caption: true
+editor_options: 
+  chunk_output_type: inline
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE
+)
+# knitr::opts_knit$set(
+#   root.dir = "C:/Users/s2605933/OneDrive - University of Edinburgh/Congo FF Data and Analyses/Congo FF")
+#Comparison of SFF and Zone C Data
+library(here)
+here::i_am("FirstLook_Notebook.Rmd")
+
+#Data Managment
+
+library(data.table)
+library(plyr) # important to load plyr before dplyr (within tidyverse)
+library(tidyverse)
+library(readxl)
+library(stringr)
+library(tibble)
+library(ggpubr)
+library(ggrepel)
+library(ggfortify)
+
+#Statistics
+library(vegan)
+library(scales)
+library(rstatix)
+library(factoextra)
+# library(Rcmdr)
+library(BiodiversityR)
+library(dae)
+library(indicspecies)
+library(MASS)
+
+#Plotting
+library(ggplot2)
+library(ggvegan)
+library(tidytree)
+library(ggsci)
+library(dendextend)
+library(kableExtra)
+library(GGally)
+library(ggcorrplot)
+library(gridExtra)
+library(patchwork)
+library(ggtext)
+```
+
+```{r Data management, include=TRUE}
+####Import and Merger of Zone C and SFF Plots####
+# SFF_Plot_Data <- read.csv("Plot Data With Coords.csv")
+SFF_Plot_Data<- read_excel("C:/Users/s2605933/OneDrive - Royal Botanic Garden Edinburgh/Galen shared with David/SFF Plot Data.xlsx",
+                           sheet="Enriched Plot Data")
+
+SFF_Plot_Data<- dplyr::select(SFF_Plot_Data,c("Plot","Subplot","X","Y","Tag","Species","DBH","Height"))
+
+
+Zone_C_Data <- read_excel("C:/Users/s2605933/OneDrive - University of Edinburgh/Congo FF Data and Analyses/Zone C DH_Feb 24.xlsx", 
+                          sheet = "Cleaned and Stripped")
+Zone_C_Data<-Zone_C_Data[is.na(Zone_C_Data$Liana),]
+Zone_C_Data<-subset(Zone_C_Data[,c(1,2,3,4,5,7,8)])
+names(Zone_C_Data)<-names(SFF_Plot_Data)
+# View(Zone_C_Data)
+Zone_C_Data$Height<-""
+#Bind the two dataframes together
+PlotData_All<-rbind(SFF_Plot_Data,Zone_C_Data)
+
+#Fix a name or two:
+PlotData_All$Species[PlotData_All$Species=="Pteleopsis hylodendron"]<-"Terminalia hylodendron"
+
+#Rearrange species names
+PlotData_All<-PlotData_All %>% add_column(Fullname=PlotData_All$Species,.after = "Species")
+PlotData_All<-PlotData_All %>% add_column(genus=word(PlotData_All$Species,start = 1L,end = 1L,sep = fixed(" ")),.before = "Species")
+PlotData_All$Species<-word(PlotData_All$Fullname,start = 2L,end = 2L,sep = fixed(" "))
+
+PlotData_All<-add_column(PlotData_All,"Type"=c(rep("SFF",nrow(SFF_Plot_Data)),rep("TFF",nrow(Zone_C_Data))),.after="Plot")
+
+#Add another ID field
+PlotData_All$Plot2<-paste(PlotData_All$Type,PlotData_All$Plot,sep = "")
+#Add Forest type
+PlotData_All<-add_column(PlotData_All,.after = "Type","Type2" = plyr::mapvalues(PlotData_All$Plot2, from = c("SFF1","SFF2","SFF3","SFF4","SFF5","SFF6","SFF7","SFF8","SFF9","TFF1","TFF2","TFF3","TFF4","TFF5","TFF6","TFF7","TFF8","TFF9","TFF10","TFF11","TFF12","TFF13","TFF14","TFF15","TFF16","TFF17","TFF18","TFF19","TFF20"), to = c("Seasonally Flooded Forest","Seasonally Flooded Forest","Seasonally Flooded Forest","Seasonally Flooded Forest","Permanently Flooded Low Forest","Permanently Flooded Tall Forest","Permanently Flooded Low Forest","Permanently Flooded Tall Forest","Permanently Flooded Low Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest")))
+
+#Remove trees with no diameter
+PlotData_All<-PlotData_All[is.na(PlotData_All$DBH)==F,]
+#Calculate basal area for each stem
+PlotData_All<-add_column(PlotData_All,"BA"=pi*(PlotData_All$DBH/200)^2,.after = "DBH")
+#Set height to numeric
+PlotData_All$Height<-as.numeric(PlotData_All$Height)
+#Assigning bogus values to SFF plot 6 subplots. Due to difficult conditions, we didn't lay out subplots and used GPS instead.
+#Having subplot values is important later for filtering out big trees from the 1ha 'superplot'. 
+#It's a non-issue for SFF6, as we didn't do the 'superplot'.
+PlotData_All$Subplot[PlotData_All$Plot2=="SFF6"& is.na(PlotData_All$X)] <-999
+PlotData_All$Subplot[PlotData_All$Plot2=="SFF6"& PlotData_All$Tag==150]<-1
+#Amending the a-priori categorization of plots 5 and 6
+# PlotData_All$Type[PlotData_All$Plot2=="SFF5"]<-"PFLF"
+# PlotData_All$Type[PlotData_All$Plot2=="SFF6"]<-"PFTF"
+PlotData_All$Type<-as.factor(PlotData_All$Type)
+PlotData_All$Type2<-as.factor(PlotData_All$Type2)
+
+# #Adding another column for a different a-priori categorization.
+# PlotData_All<-add_column(PlotData_All,.after = "Type","Type2" = plyr::mapvalues(PlotData_All$Type, from = c("PFTF","PFLF","SFF","TFF"), to = c("PFF","PFF","SFF","TFF")))
+
+#Import Big Tree Plots (1 ha, >80 cm DBH) from Terre Ferme.
+#These are mainly for heights for the AGB calculations.
+Big_TF<-read.csv("C:/Users/s2605933/OneDrive - University of Edinburgh/Congo FF Data and Analyses/BigTrees_sub.csv")
+Big_TF<-subset(Big_TF[,c(2,3,4,7,9)])
+Big_TF$BA<-pi*(Big_TF$diam/200)^2
+names(Big_TF)<-c("Plot","Tag","Fullname","Height","DBH","BA")
+
+#Obsolete:Subset the range of plots used to exclude some weird ones.
+# PlotData_Sub<-PlotData_All %>%
+# filter(Plot2!="SFF5" & Plot2!="SFF6" & Plot2!="TFF4")
+
+#Fix some nomenclatural issues and standardize how we refer to unidentified specimens
+#sp. is for unidentified plants who are the only member of their genus.
+#sp. A is for plants with other (possibly identified) members of their genus.
+#indet. is for plants where the level of ID is above the genus.
+#This may be a terrible system.
+# PlotData_All$Species[PlotData_All$Species=="Pteleopsis hylodendron"]#<-"Terminalia hylodendron"
+PlotData_All$Species[PlotData_All$Species=="Manilkara sp_one_ob"]<- "Manilkara sp. 1"
+# PlotData_All$Species[PlotData_All$Species=="Berlinia"]#<- "Berlinia sp."
+# PlotData_All$Species[PlotData_All$Species=="Caeseria"]#<- "Caeseria sp."
+PlotData_All$Species[PlotData_All$Species=="Carapa wet"]<- "Carapa sp. 1"
+# PlotData_All$Species[PlotData_All$Species=="Crotonogyne plotsix"]#<- "Crotonogyne sp."
+# PlotData_All$Species[PlotData_All$Species=="Dacryodes"]#<- "Dacryodes sp. A"
+# PlotData_All$Species[PlotData_All$Species=="Ficus"]#<- "Ficus sp. A"
+# PlotData_All$Species[PlotData_All$Species=="Grewia"]#<- "Grewia sp."
+# PlotData_All$Species[PlotData_All$Species=="Homalium"]#<- "Homalium sp. A"
+# PlotData_All$Species[PlotData_All$Species=="Macaranga peltate"]#<- "Macaranga sp. A"
+# PlotData_All$Species[PlotData_All$Species=="Maranthes sp_one_wet"]#<- "Maranthes sp. A"
+# PlotData_All$Species[PlotData_All$Species=="Psychotria"]#<- "Psychotria sp."
+# PlotData_All$Species[PlotData_All$Species=="Rhabdophyllum"]#<- "Rhabdophyllum sp."
+# PlotData_All$Species[PlotData_All$genus=="Rubiaceae"]#<- "Rubiaceae indet."
+# PlotData_All$Species[PlotData_All$Species=="Uapaca"]#<- "Uapaca sp. A"
+# PlotData_All$Species[PlotData_All$Species=="Xylopia stilt_root_six"]#<- "Xylopia sp. A"
+
+
+# PlotData_All[PlotData_All$genus=="Xylopia",] %>% select(Plot,genus,Species,genusCorr,speciesCorr,Fullname) %>% print(n=30)
+```
+
+```{r Define some graphical parameters and helper functions,include=F}
+#Define a colour scheme to use for all plots.
+# library(RColorBrewer)
+library(paletteer)
+# display.brewer.all(colorblindFriendly = T)
+
+lt <- levels(PlotData_All$Type2)
+ColorNames <- c()
+
+# Generate every possible combination of factor levels
+for (n.left in 1:length(lt)) {
+  left.idxs <- combn(length(lt), n.left)
+  left_out <- apply(left.idxs, 2, function(left.idx) {
+    left <- lt[left.idx]
+    # print(left)
+    left <- (paste(left, collapse="/"))
+    # return(left)
+  })
+  ColorNames <- append(ColorNames, left_out)
+  # print(ColorNames)
+}
+
+myColours<-paletteer_d("MoMAColors::Warhol",length(ColorNames),)
+myColours[length(myColours)+1]<-"#8A9197FF"#Sort out some colour scheme issues.
+# myColours[1]<-"#8C16F6" #PFTF
+# myColours[2]<-"#FF3B8B" #PFLF
+# myColours[3]<-"#3282F6" #SFF
+myColours[3]<-"#011A51FF" #TFF
+names(myColours)<-c(ColorNames,"Unique")
+custom_colours<-scale_colour_manual(name = "Forest Type",values = myColours)
+custom_fill<-scale_fill_manual(name = "Forest Type", values = myColours)
+custom_shape<-scale_shape_manual(name = "Forest Type", values = c(15:18))
+
+#Set point sizes
+pointsize<-3
+
+#Fonts
+library(extrafont)
+# font_import()
+loadfonts(device = "win")
+
+#create a theme
+ggplot2::update_theme(legend.position = "bottom",
+                      panel.background = element_rect(fill = "white", colour = "grey50"),
+                      panel.grid.major = element_line(colour = "grey90"),
+                      legend.key.size = unit(12, "points"),
+                      legend.key = element_blank(),
+                      plot.mark = unit(12,"pt"),
+                      text = element_text(family = "Arial"),
+                      legend.text = element_text(size = 12),
+                      legend.title = element_text(size = 12,face = "bold"))
+
+
+#Other functions
+fun_mean <- function(x){
+  return(data.frame(y=mean(x),label=mean(x,na.rm=T)))}
+```
+
+## Introduction
+
+-   Seasonally flooded forests occur on the floodplains of large rivers throughout the tropics, highly seasonal rainfall creates distinct flood pulses with amplitudes up to 10s of meters, flooding wide areas adjacent to the river.
+
+-   Seasonally flooded forests are dynamic ecosystems; interfaces between terrestrial and aquatic ecosystems, vital for biodiversity, wildlife conservation, carbon sequestration, flood pulse modulation Naiman et al. 1997).
+
+-   Challenging environment for trees (Parolin and Wittmann, 2010). Seasonal flooding represents the "worst of both worlds" in some respects: deep, prolonged inundation (\>1 m, \>4 months), followed by a long dry season with minimal rainfall, dry soils, and a (potentially) deep water table (Parolin et al. 2010).
+
+-   This raises an interesting ecological question: under such challenging conditions, why do some trees thrive here and nowhere else?
+
+-   Seasonally flooded forests are fairly abundant in Congo Basin: an estimated 154,300 km^2^ (Georgiou, 2024), but little studied compared to comparable systems in the Amazon .
+
+-   Most research on flooded forests in the CB has treated them as homogeneous systems, or a palm/non-palm-dominated binary (Crezee et al., 2022).
+
+-   Like all wetlands/riparian systems, likely to be impacted by climate change driven changes in precipitation patterns (IPCC 2021). Proposals have been made to expand hydroelectric power generation on the Congo (Winemiller et al. 2016), and for diverting part of the river north into the Lake Chad Basin (CIMA International, 2011). Such major alterations of the basin's hydrology would have profound negative effects on aquatic and riparian ecosystems.
+
+## Study Area
+
+-   This research was conducted in an area just south of Nouabalé-Ndoki National Park in the Republic of Congo (2°05’–3°03’N, 16°51’–16°56’E). This area is at the periphery of the cuvette centrale of the congo basin, within the Northwest Congolian Lowland Forest ecoregion.
+-   Rainfall at Ouesso has two peaks: the main in October of \~250 mm per month, and smaller peak in May of \~200 mm (Laraque et al. 1998).
+-   Terrestrial soils within the region can be broadly classified as Ferralsols (both Xanthic and Orthic) and Orthic Luvisols (FAO/UNESCO 1977). Wetland soils vary from drainage to drainage depending on the local geology and dominant vegetation, but include sandy alluvium, gleys, and peat (de Boissezon, 1969).
+-   Five major forest types are recognized by Harris (2002) as occuring in the area: mixed-species, semi-evergreen Terre Ferme forest, monodominant *Gilbertiodendron dewevrei* forest, *Raphia* palm swamps, hardwood swamp forests, and seasonally flooded forests.
+-   The main rivers in the area are the Sangha and Ndoki. The Sangha river originates at the confluence of the Kadei and Mambéré Rivers in the Central African Republic at Nola (Laraque et al., 2009). At Ouesso, it drains an area of 158,300 km^2^ (Laraque 2009). Peak discharge of occurs in October at about 3500 m^3^ s^-1^, with a smaller peak in July of around 1500 m^3^ s^-1^ (Seyler et al., 2005). During the dry season from February to April, flow drops to 500 m^3^ s^-1^ (Global Runoff Data Center, 2024).
+-   Because the Sangha spans both the savanna and forest realms, its water chemistry is complicated. In general, though, it has a fairly neutral pH and is relatively high in dissolved solids (32-38 Mg l^-1^) (Laraque 2009) and carbonates (\~50, Laraque 1998).
+-   Water chemistry of the Sangha south of Ouesso is heavily influenced by inputs from the Dja-Ngoko river, which has chemistry similar to those of the cuvette centrale: low suspended matter and low pH (Laraque 1998).
+-   The Ndoki River arises in the NNNP, within the humid rainforest biome. Its water chemistry has not been reported in the literature, but is probably similar to the Likouala aux Herbes and the Likouala Mossaka, with low levels of suspended matter, high levels of dissolved organic matter, and acidic pH (Laraque 1998 & 2009).
+
+## Methods
+
+-   In July-August of 2024 and 2025 we established nine plots in riparian forest along the Sangha and Ndoki Rivers, Republic of Congo. <!--# (Kyle thinks it's worth including these two plots on the basis that they demonstrate high beta diversity among different flooded forest types in a relatively small area, and so even if we can't do a comprehensive analysis of all the causes, it's worth reporting given the shortage of data in the area. Also, depending on where the project goes next, there may never be any other swamp plots, so this could be their only chance to see the light of day.)  -->
+-   Four plots were in seasonally flooded forest (SFF) adjacent to the Sangha river, two were in permanently flooded swamps (PFTF) along the Ndoki River, and three were in permanently flooded thicket (PFLF) along several small tributary streams of the Ndoki: The Mbeli, Djeke, and Goualougo.
+
+-   50x50 (1/4 ha) plots, measuring and identifying all trees above 10 cm DBH
+
+-   A 1 ha super-plot nested around the southwest corner of the 1/4 ha plots in which only trees above 70 cm DBH were measured.
+
+-   Not done for plots in PFTF due to difficult conditions.
+
+-   A 1/10 ha subplot in which all trees above 2.5 cm DBH were measured.
+
+-   Lianas above 2.5 cm in diameter were counted (but not measured or identified) in a 1000 m\^2 subplot.
+
+-   Water and soil samples were taken for chemical analyses.
+
+-   This plot data was supplemented with two datasets from nearby Terre Ferme forest in the Sangha Trinational area: set of nineteen quarter-hectare plots to the east of the Goualagou triangle ("Zone C"), and a set of four ten-hectare plots in a logging concession just to the south of Nouabale Ndoki National Park. The sampling methodology for the Zone C plots was the same as for this study, but without the 1 ha super-plot. The ten-hectare plots were specifically designed to capture large trees, and measured all trees above 80 cm DBH in a 10 ha plot (Harris et al., 2021). All trees within one-hectare subset originating from the southwest corner were extracted for comparison with our data from the SFF.
+
+-   Data from all three datasets were merged and then stratified into three different diameter classes: 2.5 to 10 cm (small trees), 10 to 80 cm (medium trees), and 80+ cm (large trees).
+
+-   Measures of diversity (species richness and Simpson's index) and structure (stem density and basal area) were computed and compared for each size class.
+
+-   Aboveground biomass was estimated using the BIOMASS package (Rejou-Mechain et al., 2017). A local height-diameter allometric equation was constructed using height data from all six seasonally flooded forest plots and four mixed-species Terre Ferme plots. These four plots were specifically designed to capture big trees, and so had an area of 10 ha and a minimum DBH of 80 cm (Harris et al. 2021). A 1 ha subset of each of these plots was extracted for comparison with the SFF dataset. Because this dataset did not include any smaller trees, we were unable to construct ecosystem-specific allometric equations, instead producing one based on combined data from TFF and SFF. Even so, this local equation is less likely to introduce errors than one of the available global models (Citation). The final H-D equation () was applied to all trees from the 1/4 ha plot datasets (SFF and Zone C), exclusive of trees below 10 cm DBH.
+
+## Results
+
+-   Seasonally flooded forests (SFF) on the Sangha river were dominated by *Guibourtia demeuseii* in the canopy and *Diospyros iturensis* in the understory, and were further characterized by:
+
+-   Heavy clay soils with organic matter confined to a thin (5-10 cm deep) layer of fine roots and leaf litter.
+-   An open understory.
+-   Exceptionally high liana abundance
+-   Trees were moderately adapted to flooding, but nothing extravagant.
+-   Some buttressing on larger trees, and *Uapaca* had stilt roots.
+-   Signs of recent elephant presence in plots: footprints, dung, broken trees.
+-   Signs of people using the forest for fishing in the flooded season, close to the plots: openings between the trees maintained for access, scars on the trees, local knowledge.
+
+-   Permanently flooded forests on the Ndoki river had a completely different community composition, and considerable differences in structure between them.
+
+-   Plot 6 was a full-statured forest in the permanently flooded margins of the Ndoki river. Canopy trees were primarily *Sterculia subviolacia, Symphonia globulifera,* and *Scottelia orientalis*. The understory was dominated by *Strephonema manii* and *Crotonogyne*. (PFTF = Permanently Flooded Swamp)
+-   Trees had extreme adaptations to flooding: buttress roots more than 4 m tall and 6 m long, stilt and aerial roots, pneumatophores, and floating mats of fine roots.
+-   The plot was flooded to a depth of more than 2 m. The apparent soil surface was effectively a root mat floating on the water's surface. Some peaty material had accumulated on top of this mat, but mineral soils were submerged too deeply to sample.
+-   There was no evidence of large mammal activity inside either of the plots, but there was a gorilla nest (\~2 months old?) on the way into Plot 8.
+
+-   Permanently flooded thickets
+
+-   Found alongside smaller streams, and characterized by a low canopy of *Lasiodiscus* and *Berlinia* with occasional emergent *Mitragyna*.
+
+-   Trees showed less elaborate adaptations to flooding: a small amount of buttressing and occasional stilt roots. A number of treefalls had created large light gaps. *Is multi-stemmedness an adaptation for flooding?*
+
+-   The soil was coarse white sand underneath a 5-15 cm thick layer of organic-rich mud. The water table was at or near the soil surface.
+
+-   \- There was considerable evidence of large mammal activity: pig wallows, elephant tracks and dung, and two gorilla nests.
+
+-   Compared to Terre Ferme forest in the region, seasonally flooded forests and permanently flooded swamps have lower species richness and diversity, but similar stem density and basal area (with the exception of plot 5). Lianas are exceptionally abundant throughout.
+
+### Species Composition
+
+```{r Calculations for Species Composition, fig.height=12, fig.width=8, include=FALSE}
+#####Compare Species in common#####
+#List of every species from each forest type 
+SFF_Species<-str_sort(unique(PlotData_All$Fullname[PlotData_All$Type2=="Seasonally Flooded Forest"]))
+TFF_Species<-str_sort(unique(PlotData_All$Fullname[PlotData_All$Type2=="Terre Ferme Forest"]))
+PFTF_Species<-str_sort(unique(PlotData_All$Fullname[PlotData_All$Type2=="Permanently Flooded Tall Forest"]))
+PFLF_Species<-str_sort(unique(PlotData_All$Fullname[PlotData_All$Type2=="Permanently Flooded Low Forest"]))
+# PFF_Species<-str_sort(unique(PlotData_All$Fullname[PlotData_All$Type2=="PFF"]))
+# sets2intersect<-list(PFTF_Species,PFLF_Species,SFF_Species,TFF_Species)
+sets2intersect<-list(PFTF_Species,PFLF_Species,SFF_Species,TFF_Species)
+names(sets2intersect)<-c("PFLF","PFTF","SFF","TFF")
+
+#Find Common species and the forest types in which they occur.
+Common_Species<-map(2:length(sets2intersect),
+                    ~ combn(sets2intersect, .x, \(x)
+                            list(reduce(x, intersect)) %>%
+                              set_names(str_c(names(
+                                x
+                              ), collapse = '/')),
+                            simplify = FALSE)) %>%
+  unlist(FALSE) %>%
+  unlist(FALSE) %>%
+  c(.,
+    map(seq_along(sets2intersect), ~reduce(sets2intersect[-.x], setdiff,.init = sets2intersect[[.x]])) %>% 
+      set_names(names(sets2intersect))
+  ) %>% 
+  keep(~ length(.x) > 0)
+# names(Common_Species)<- c("SFF/TFF","PFTF/SFF")#The order of the combinations within each namestring needs to be the same as in ColorNames, otherwise the colour palette fails. This should be easy, as ColorNames are alphabetized! Because I am stupid, I'm just doing it manually, but it should be automatable.
+#I fixed this by just rearranging the order of lists within the list, but that feels really wrong. 
+
+
+Common_Species<- map_df(Common_Species,~as.data.frame(.x),.id = "Olap") #This results in species occurring multiple times, once for every combination of forest types in which they occur. I just want one row per species, whichever has the greatest number of shared habitats.
+
+names(Common_Species)[2]<-"Species"
+
+Common_Species_longest <- Common_Species %>% 
+  mutate(olap_len = stringr::str_length(Olap)) %>% 
+  group_by(Species) %>% 
+  filter(olap_len == max(olap_len) & olap_len>4)
+
+# view(Common_SPP)
+
+#####top SFF species######
+Top.SFF<-PlotData_All %>%
+  filter(Type2=="Seasonally Flooded Forest"&is.na(Subplot)==F & DBH>=10) %>% #limited to trees above 10 cm in the 1/4 ha plot. 
+  group_by(Fullname) %>% 
+  summarize(CountSpec=n(),
+            CountHect=n()/(4*.25),#four quarter hectare plots
+            BAsum=sum(BA),
+            BA.hect=sum(BA)/(4*.25))
+Top.SFF<-add_column(Top.SFF,"BApct"=(Top.SFF$BAsum/sum(Top.SFF$BAsum))*100)
+Top.SFF<-left_join(Top.SFF,Common_Species_longest,by = join_by(Fullname==Species))
+Top.SFF$Olap<-fct_na_value_to_level(Top.SFF$Olap,"Unique")
+# Top.SFF %>% #top ten by frequency
+#   arrange(desc(CountSpec)) %>% 
+#   slice(1:11)
+# Top.SFF %>% #top ten by BA
+#   arrange(desc(BAsum)) %>%
+#   slice(1:10)
+
+#####top TFF species#####
+Top.TFF<-PlotData_All %>%
+  filter(Type2=="Terre Ferme Forest"&is.na(Subplot)==F & Plot2!="TFF4" & DBH>=10) %>% #limited to trees in the 1/4 ha plot.
+  group_by(Fullname) %>% 
+  summarize(CountSpec=n(),
+            CountHect=n()/(20*.25),#20 quarter hectare plots
+            BAsum=sum(BA),
+            BA.hect=sum(BA)/(20*.25))
+Top.TFF<-Top.TFF[Top.TFF$Fullname!="Ficus recurvata",]
+Top.TFF<-add_column(Top.TFF,"BApct"=(Top.TFF$BAsum/sum(Top.TFF$BAsum))*100)
+Top.TFF<-left_join(Top.TFF,Common_Species_longest,by = join_by(Fullname==Species))
+Top.TFF$Olap<-fct_na_value_to_level(Top.TFF$Olap,"Unique")
+
+
+# #####top PFTF species#####
+Top.PFTF<-PlotData_All %>%
+  filter(Type2=="Permanently Flooded Tall Forest"&is.na(Subplot)==F & DBH>=10) %>% #limited to trees in the 1/4 ha plot.
+  group_by(Fullname) %>%
+  summarize(CountSpec=n(),
+            CountHect=n()/(2*.25),#two quarter hectare plots
+            BAsum=sum(BA),
+            BA.hect=sum(BA)/(2*.25))
+Top.PFTF<-Top.PFTF[Top.PFTF$Fullname!="Ficus recurvata",]
+Top.PFTF<-add_column(Top.PFTF,"BApct"=(Top.PFTF$BAsum/sum(Top.PFTF$BAsum))*100)
+Top.PFTF<-left_join(Top.PFTF,Common_Species_longest,by = join_by(Fullname==Species))
+Top.PFTF$Olap<-fct_na_value_to_level(Top.PFTF$Olap,"Unique")
+# 
+# #####top PFLF species#####
+Top.PFLF<-PlotData_All %>%
+  filter(Type2=="Permanently Flooded Low Forest"&is.na(Subplot)==F & DBH>=10) %>% #limited to trees in the 1/4 ha plot.
+  group_by(Fullname) %>%
+  summarize(CountSpec=n(),
+            CountHect=n()/(3*.25),#three quarter hectare plots
+            BAsum=sum(BA),
+            BA.hect=sum(BA)/(3*.25))
+Top.PFLF<-Top.PFLF[Top.PFLF$Fullname!="Ficus recurvata",]
+Top.PFLF<-add_column(Top.PFLF,"BApct"=(Top.PFLF$BAsum/sum(Top.PFLF$BAsum))*100)
+Top.PFLF<-left_join(Top.PFLF,Common_Species_longest,by = join_by(Fullname==Species))
+Top.PFLF$Olap<-fct_na_value_to_level(Top.PFLF$Olap,"Unique")
+
+#####Calculate ranks for rank abundance###
+Top.SFF<-Top.SFF %>% 
+  arrange(desc(BApct))
+Top.SFF<-add_column(Top.SFF,"BApct.rank"=rank(desc(Top.SFF$BApct)),.after = "BApct")
+# Top.SFF %>% slice(1:10)
+Top.TFF<-Top.TFF %>% 
+  arrange(desc(BApct))
+Top.TFF<-add_column(Top.TFF,"BApct.rank"=rank(desc(Top.TFF$BApct)),.after = "BApct")
+# Top.TFF %>% slice(1:10)
+# Top.PFF<-Top.PFF %>%
+#   arrange(desc(BApct))
+
+Top.PFTF<-Top.PFTF %>%
+  arrange(desc(BApct))
+Top.PFTF<-add_column(Top.PFTF,"BApct.rank"=rank(desc(Top.PFTF$BApct)),.after = "BApct")
+
+Top.PFLF<-Top.PFLF %>%
+  arrange(desc(BApct))
+Top.PFLF<-add_column(Top.PFLF,"BApct.rank"=rank(desc(Top.PFLF$BApct)),.after = "BApct")
+
+Top.Species<-rbindlist(list(Top.SFF,Top.TFF,Top.PFTF,Top.PFLF),idcol = T)
+
+Top.Species$.id<-as.factor(plyr::mapvalues(Top.Species$.id,
+                                           from = c(1,2,3,4),
+                                           to = c("Seasonally Flooded Forest","Terre Ferme Forest","Permanently Flooded Tall Forest","Permanently Flooded Low Forest")))
+names(Top.Species)[1]<-"Forest Type"
+```
+
+
+#### Cluster Analysis
+
+-   Two types of clustering analysis:
+
+-   Hierarchical, which groups plots based on their similarity, without making any assumptions about the correct number of groups.
+
+-   K-Means: which tries to find the mathematically optimal number of groups, that which minimizes within-group variance and maximizes-between group variance.
+
+```{r Hierarchical Clustering,fig.cap="A dendrogram showing the similarity of plots to one another based on species composition. Longer branches indicate greater dissimilarity. The boxes indicate potential pruning at levels ranging fom two to five groups. The patterns here agree with what we observed qualitatively in the field: an inital split between Terre Ferme and swamp, then a split between permanently and seasonally flooded, and then a split between deeply and shallowly flooded forests. At five groups, Terre Ferme forest is split into two categories. I'm not sure if this is reflective of anything real, though."}
+#To identify natural clusters in the data
+####Create Site-Species Matrix for trees in 1/4 ha plots above 10 cm DBH####
+#Standardize these values by hectare
+N_indiv<-PlotData_All %>%
+  filter(DBH>=10 & is.na(Subplot)==F) %>% #limited to trees in the 1/4 ha plot, no upper limit on diameter.
+  group_by(Plot2,Fullname) %>%
+  summarise(n=n(),
+            BA=sum(BA),
+            StemDen = n()*4,#Stem density per hectare. Multiplied by 4 because these were 1/4 ha plots.
+            BA.Hect = sum(BA)*4)#Basal area per hectare. Multiplied by 4 because these were 1/4 ha plots.
+
+
+CountMatrix<-pivot_wider(N_indiv,id_cols = Plot2,names_from = Fullname,values_from = StemDen)
+CountMatrix[is.na(CountMatrix)]<-0
+CountMatrix<-column_to_rownames(CountMatrix,"Plot2")
+AbundMatrix<-pivot_wider(N_indiv,id_cols = Plot2,names_from = Fullname,values_from = BA.Hect)
+AbundMatrix[is.na(AbundMatrix)]<-0
+AbundMatrix<-column_to_rownames(AbundMatrix,"Plot2")
+PAMatrix<-ifelse(CountMatrix>0,1,0)
+#Calculate a distance matrix
+Plot_Dist<-vegdist(CountMatrix,method = "bray")
+
+#Perform hierarchical clustering (insensitive to the number of levels)
+Plot_Clust<-hclust(Plot_Dist, method = "ward.D2")
+plot(Plot_Clust,las = 1,
+     main = "Cluster diagram of forest plot similarity",
+     xlab = "Plot",
+     ylab = "B-C Distance")
+rect.hclust(Plot_Clust, 2, border="red") 
+rect.hclust(Plot_Clust, 3, border="blue")
+rect.hclust(Plot_Clust, 4, border="darkgreen")
+rect.hclust(Plot_Clust, 5, border = "magenta")
+```
+```{r Species list table, eval=FALSE, include=FALSE}
+u<-PlotData_All %>%
+  filter(DBH>=10 & is.na(Subplot)==F) %>% #limited to trees in the 1/4 ha plot, no upper limit on diameter.
+  group_by(Type2,Fullname) %>%
+  summarise(n=n())
+u
+
+v<-pivot_wider(u,id_cols = Type2,names_from = Fullname,values_from = n)
+v
+w<-column_to_rownames(v,"Type2")
+w
+x<-as.data.frame(t(w))
+y<-x %>% mutate_if(is.numeric,~1*(.!=0))
+y
+
+write.csv(y,"species list table.csv")
+```
+
+
+```{r Create site x species matrices for the swamp plots only, excluding TFF because there isnt any environmental data available.}
+####Create Site-Species Matrix for trees in 1/4 ha plots above 10 cm DBH####
+#Standardize these values by hectare
+N_indiv_SFF<-PlotData_All %>%
+  filter(DBH>=10 & is.na(Subplot)==F & Type=="SFF") %>% #limited to trees in the 1/4 ha SFF plots, no upper limit on diameter.
+  group_by(Plot2,Fullname) %>%
+  summarise(n=n(),
+            BA=sum(BA),
+            StemDen = n()*4,#Stem density per hectare. Multiplied by 4 because these were 1/4 ha plots.
+            BA.Hect = sum(BA)*4)#Basal area per hectare. Multiplied by 4 because these were 1/4 ha plots.
+
+
+CountMatrix_SFF<-pivot_wider(N_indiv_SFF,id_cols = Plot2,names_from = Fullname,values_from = StemDen)
+CountMatrix_SFF[is.na(CountMatrix_SFF)]<-0
+CountMatrix_SFF<-column_to_rownames(CountMatrix_SFF,"Plot2")
+AbundMatrix_SFF<-pivot_wider(N_indiv_SFF,id_cols = Plot2,names_from = Fullname,values_from = BA.Hect)
+AbundMatrix_SFF[is.na(AbundMatrix_SFF)]<-0
+AbundMatrix_SFF<-column_to_rownames(AbundMatrix_SFF,"Plot2")
+PAMatrix_SFF<-ifelse(CountMatrix_SFF>0,1,0)
+```
+
+```{r K-Means Clustering, fig.cap="K-Means clustering results (Calinsky Criterion). This test statistic would say that two groups (Terre Ferme and swamp) are the best supported by the data. I'm rejecting these results and going with four groups (green in the dendrogram above), because otherwise the result is just that swamp forests are different from Terre Ferme forest. I suspect that small sample size/wildly different sample sizes are a problem here."}
+#Perform K-means clustering at a variety of grouping levels
+K_fit<-cascadeKM(Plot_Dist,1,8,iter = 5000)
+# plot(K_fit,sortg = T,grpmts.plot = T)
+
+#Focus on just the plot of the Calinski criterion:
+#Higher values indicate a better fit, one which minimizes within-group variance and maximizes-between group variance.
+K_fit$results %>% 
+  as.data.frame() %>% 
+  rownames_to_column("metric") %>% 
+  pivot_longer(names_to = "groups",
+               values_to = "value",
+               -metric) %>% 
+  mutate(groups = str_extract(groups, "\\d+"), 
+         groups = as.numeric(groups)) %>%
+  filter(metric != "SSE") %>%
+  ggplot(aes(x=groups, y = value)) + theme_bw(16) +
+  geom_line(lwd=1.5, col="blue") +
+  geom_point(pch=21, col="lightgrey", 
+             bg="blue", stroke = 1.5, size=5) +
+  scale_x_continuous(breaks = c(2:10), labels = c(2:10)) +
+  theme(panel.grid.minor.x = element_blank())
+
+#view the optimal number of groups
+grps<-as_tibble(K_fit$partition)
+# grps %>% print(n=29)
+
+# enviro<-data.frame(Plot2=rownames(AbundMatrix), enviro = c(rep("SFF",4),rep("PFTF",1),rep("PFLF",1),rep("TFF",length(unique(Zone_C_Data$Plot)))))
+# enviro<-data.frame(Plot2=rownames(AbundMatrix), enviro = c(rep("SFF",4),rep("PFF",2),rep("TFF",length(unique(Zone_C_Data$Plot)))))
+enviro<-data.frame(Plot2=rownames(AbundMatrix),Group = grps$`4 groups`)
+enviro$enviro<-plyr::mapvalues(enviro$Group,unique(enviro$Group),c("Seasonally Flooded Forest","Permanently Flooded Low Forest","Permanently Flooded Tall Forest","Terre Ferme Forest"))
+enviro$enviro<-as.factor(enviro$enviro)
+#Add CN data
+# enviro$C<-c(2.39,2.10,2.03,2.21,3.18,39.22,6.07,38.52,7.57,rep(NA,20))#no data for TFF. Taking the good value for sample 4B. 4A was contaminated.
+# enviro$N<-c(0.21,0.19,0.19,0.21,0.17,2.34,0.31,1.41,0.28,rep(NA,20))#no data for TFF. Taking the good value for sample 4A. 4B was contaminated.
+```
+
+#### NMDS
+
+An alternative method of showing the relationships between the species composition of each plot.
+
+```{r NMDS, fig.height=8, fig.width=12, message=FALSE, warning=FALSE, include=FALSE}
+library(ggforce)
+####NMDS####
+set.seed(33)
+mds.df<-metaMDS(AbundMatrix, trymax = 999, distance = 'bray',
+                plot = F)
+# tidy = T,
+# mess) #how do I silence the messages?
+
+stressplot(mds.df)
+# mds.df
+#Fit environmental variables
+# en<-envfit(mds.df,permutations = 999, na.rm = TRUE)
+# en
+
+#extract the scores.
+site.scores<-as.data.frame(mds.df[['points']])
+site.scores$Site<-enviro$Plot2 
+site.scores$`Forest Type`<-enviro$enviro
+species.scores<-as.data.frame(mds.df[['species']])
+species.scores$species<-row.names(species.scores)
+enviro.scores<-as.data.frame(scores(en, "vectors"))# * ordiArrowMul(en)
+
+#Basic plotting using R base functions
+ordiplot(mds.df, display = c('sp', 'cn'), type = 'n')
+orditorp(mds.df,display = 'sp',priority = colSums(AbundMatrix))
+ellipse_df<-ordiellipse(mds.df,site.scores$`Forest Type`,display = "sites",kind = "se",conf = 0.95,label = T)
+#Better visualizations using ggplot
+# First, 
+# # #Compute Hulls## OBSOLETE with the use of ellipses.
+# Hull.SFF<-site.scores[site.scores$`Forest Type`=="SFF",][chull(site.scores[site.scores$`Forest Type`=="SFF",c("MDS1","MDS2")]),]
+# # Hull.PFTF<-site.scores[site.scores$`Forest Type`=="PFTF",][chull(site.scores[site.scores$`Forest Type`=="PFTF",c("MDS1","MDS2")]),]
+# Hull.TFF<-site.scores[site.scores$`Forest Type`=="TFF",][chull(site.scores[site.scores$`Forest Type`=="TFF",c("MDS1","MDS2")]),]
+# # Hull.PFLF<-site.scores[site.scores$`Forest Type`=="PFLF",][chull(site.scores[site.scores$`Forest Type`=="PFLF",c("MDS1","MDS2")]),]
+# Hull.PFF<-site.scores[site.scores$`Forest Type`=="PFF",][chull(site.scores[site.scores$`Forest Type`=="PFF",c("MDS1","MDS2")]),]
+# 
+# hull.data<-rbind(Hull.SFF,Hull.TFF,Hull.PFF)
+
+# # define hidden vegan function that finds coordinates for drawing a covariance ellipse
+# veganCovEllipse<-function (cov, center = c(0, 0), scale = 1, npoints = 100)
+# {
+#   theta <- (0:npoints) * 2 * pi/npoints
+#   Circle <- cbind(cos(theta), sin(theta))
+#   t(center + scale * t(Circle %*% chol(cov)))
+# }
+# 
+# #Compute ellipses
+# ellipse_df<-data.frame()
+# # adding data for ellipse, in this case using forest type (as computed from K-Means clustering above) as a grouping factor
+# for(g in levels(site.scores$`Forest Type`)){
+#   ellipse_df <- rbind(ellipse_df, cbind(as.data.frame(with(site.scores[site.scores$`Forest Type`==g,],
+#                                                      veganCovEllipse(cov.wt(cbind(MDS1,MDS2),
+#                                                                             wt=rep(1/length(MDS1),length(MDS1)))$cov,
+#                                                                      center=c(mean(MDS1),mean(MDS2)))))
+#                                   ,`Forest Type`=g))
+# }
+####Produce shortened lists of species to visualize on the NMDS####
+#Species which have a significant pearson's phi association with a forest type.
+sig.spec<-phi$sign %>% dplyr::filter(p.value<=0.05) %>% rownames()
+sig.spec[10]<-"Manilkara sp. 1"
+sig.spec[11]<-"Maranthes glabra"
+sig.spec[24]<-"Cola sp."
+
+significant.scores<-species.scores %>% 
+  filter(species.scores$species %in% sig.spec)
+#Species shared between forest types
+shared.scores<-species.scores %>%
+  filter(species.scores$species %in% Common_Species_longest$Species & species.scores$species!="?")
+#Dominant Species in each class
+dominant.scores<-species.scores %>% filter(species.scores$species %in% c(Top.Species %>% group_by(`Forest Type`) %>% filter(BApct.rank<6) %>% pull(Fullname)),)
+#Species which are both dominant in one and shared in another
+double.scores<-dominant.scores %>% filter(dominant.scores$species %in% shared.scores$species)
+#Remove double.scores from the other lists
+shared.scores<-shared.scores %>% filter(!shared.scores$species %in% double.scores$species)
+dominant.scores<-dominant.scores %>% filter(!dominant.scores$species %in% double.scores$species)
+#merge lists
+label.scores<-rbindlist(list(shared.scores,dominant.scores,double.scores),idcol = T)
+label.scores$type<-as.factor(plyr::mapvalues(label.scores$.id,
+                                             from = c(1,2,3),
+                                             to = c("Shared","Dominant","Double")))
+
+
+```
+
+This NMDS plot shows an ordination of 25 plots in a variety of forest types using Bray-Curtis distance (stress = `r mds.df$stress`). While some species occur in more than one forest type, none are true generalists, and all forested wetland types are dominated by a few specialists. As a result, the four forest types are well defined and clearly separated from one another. SFF, PFLF and TFF plots are tightly clustered in species space, while the two permanently flooded forest plots (6 & 8) are more widely separated.
+
+The two vectors show the relationship between plots and two soil variables: the percentage of carbon and nitrogen. I don't have data for TFF, so it's not a fair comparison in this case. The main thing is that concentrations of both C and N are about 10 times higher in plots 6 and 8 than in any other. This is probably indicative of peat.<!-- Species shown are those which occurred at least once in two or more forest types. -->
+
+```{r Plot MDS, echo=FALSE, message=FALSE,fig.height=8,fig.width=9, warning=FALSE}
+####Customize Plot ordination####
+PlotMDS<-ggplot() +
+  # ggtitle("NMDS ordination of forest plots in species space")+
+  # geom_mark_ellipse(data=site.scores, aes(colour = `Forest Type`,x=MDS1,y=MDS2), alpha = 0.2,show.legend = F)+
+  stat_ellipse(data = site.scores, aes(fill = `Forest Type`,color = `Forest Type`,x=MDS1,y=MDS2),type = "t", geom = "polygon", alpha = 0.2,show.legend = F) +
+  # geom_polygon(data = hull.data,aes(x=MDS1,y=MDS2,fill=`Forest Type`,group=`Forest Type`),alpha=0.3,show.legend = F)+custom_fill+#add the hulls. No colour for PFTF, as it's hull has no volume.
+  geom_point(data=site.scores,aes(x=MDS1,y=MDS2,shape=`Forest Type`,colour=`Forest Type`),size=3)+ custom_colours+custom_shape+# add the point markers
+  # geom_segment(aes(x = 0, y = 0, xend = NMDS1, yend = NMDS2), 
+  #      data = enviro.scores, linewidth = 1, alpha = 0.5, colour = "grey30") +
+  # geom_text(data = enviro.scores, aes(x = NMDS1, y = NMDS2+0.04), 
+  #      label = row.names(enviro.scores), colour = "navy", fontface = "bold") + 
+  # geom_text_repel(data=site.scores,aes(x=MDS1,y=MDS2,label=substr(Site,4,6), colour=`Forest Type`,),size=4,bg.color="grey30",bg.r=0.1,show.legend = F) +  # add the site labels
+  # geom_text_repel(data=label.scores,aes(x=MDS1,y=MDS2,label=species,colour = type),
+  #                 alpha=0.7,size=2.5,max.overlaps = 30,
+  #                 arrow = arrow(length = unit(0.010,"npc")))+
+  # geom_text_repel(data=shared.scores,aes(x=MDS1,y=MDS2,label=species),
+  #                 alpha=0.7,size=3.5,color = "grey50",max.overlaps = 30,
+  #                 arrow = arrow(length = unit(0.010,"npc")))+ # add the species labels for overlapping species
+  geom_text_repel(data=significant.scores,aes(x=MDS1,y=MDS2,label=species,family = "Arial"),
+                  alpha=0.7,size=4,color = "grey20",max.overlaps = 16,
+                  arrow = arrow(length = unit(0.010,"npc")))+ # add the species labels for significant species
+  # geom_text_repel(data=dominant.scores,aes(x=MDS1,y=MDS2,label=species),
+  #                 alpha=0.7,size=4.5,,color = "black",max.overlaps = 30,
+  #                 arrow = arrow(length = unit(0.010,"npc")))+ # add the species labels for top 5 most dominant species from each forest type
+  # geom_text_repel(data=double.scores,aes(x=MDS1,y=MDS2,label=species),
+  #                 alpha=0.7,size=4.5,,color = "red",max.overlaps = 30,
+  #                 arrow = arrow(length = unit(0.010,"npc")))+ #Add the species labels for the species which are dominant in one site but shared between multiple sites.
+  # coord_fixed()+
+  # scale_colour_discrete() +
+  get_theme()+
+  # theme( # remove y-axis text
+  # axis.ticks = element_blank(),  # remove axis ticks
+  # axis.title.x = element_text(size=10), # remove x-axis labels
+  # axis.title.y = element_text(size=10), # remove y-axis labels
+  # panel.background = element_blank(),
+  # panel.grid.major = element_blank(),  #remove major-grid labels
+  # panel.grid.minor = element_blank(),  #remove minor-grid labels
+  # plot.background = element_blank(),
+  # legend.position = 'bottom')+
+  guides(color=guide_legend(nrow = 2,byrow=T))
+
+PlotMDS
+
+ggsave(filename = here::here("Plots for the manuscript","MDS v4.jpeg"),height = 8,width = 9,units = "in",dpi = 300)
+```
+#### PCA of Soil Variables
+```{r Import soil data and do basic stats, fig.height= 7, fig.width=8}
+#bring in plot-level environmental data
+Enviro_Merged <- read_excel("Soil_Merged.xlsx")
+Enviro_Merged<-column_to_rownames(Enviro_Merged,var = "Plot")
+names(Enviro_Merged)<-str_replace_all(names(Enviro_Merged)," ",".")
+Enviro_Merged<- Enviro_Merged %>% dplyr::select(c(Type,Organic.Matter,Fe.259.940,Ca.315.887,Nitrogen,Carbon,Al.308.215,Fe.259.940,K.769.897,Ca.315.887,P.213.618,Mn.257.610))
+names(Enviro_Merged)<-c("Type","Organic.Matter","Fe","Ca","Nitrogen","Carbon","Al","K","P","Mn")
+Enviro_Merged$Type<-as.factor(Enviro_Merged$Type)
+Enviro_Merged$Type<-plyr::mapvalues(Enviro_Merged$Type,c("SFF","PFLF","PFTF"),c("Seasonally Flooded Forest","Permanently Flooded Low Forest","Permanently Flooded Tall Forest"))
+
+#Standardize the data
+Enviro_Stand<-Enviro_Merged %>% dplyr::select(-Type) %>% decostand("standardize")
+
+####Check to see which variables are correlated with one another and worth including in the model####
+#One type of correlation Matrix
+# ggpairs(Enviro_Merged)#Relies on GGALLY, which is currently uncooperative.
+
+#Another type of correlation Matrix
+Enviro_Corr<-Enviro_Merged %>% dplyr::select(-Type) %>% cor()
+# Create heatmap-style correlation plot
+Enviro_Corr %>% 
+  ggcorrplot(method = "circle",  
+             type = "lower",      
+             lab = TRUE,          
+             colors = c("#D73027", "white", "#1A9850"),  # Red - Green gradient
+             title = "Heatmap of Correlations Between All Variables") +
+  theme_minimal()
+
+#ANOVAs to compare which variables are significantly different.
+#Based on: https://www.r-bloggers.com/2020/03/how-to-do-a-t-test-or-anova-for-many-variables-at-once-in-r-and-communicate-the-results-in-a-better-way/
+# Edit from here
+x <- which(names(Enviro_Merged) == "Type") # name of grouping variable
+y <- which(
+  names(Enviro_Merged)!="Type")
+method1 <- "t.test" # one of "anova" or "kruskal.test"
+method2 <- "wilcox.test" # one of "wilcox.test" or "t.test"
+my_comparisons <- list(c("SFF", "PFLF"), c("SFF", "PFTF"), c("PFTF", "PFLF")) # comparisons for post-hoc tests
+
+MultiPlot<-list()
+# Edit until here
+# Edit at your own risk
+for (i in y) {
+  for (j in x) {
+    p <- ggboxplot(Enviro_Merged, title = colnames(Enviro_Merged[i]),
+                   x = colnames(Enviro_Merged[j]), y = colnames(Enviro_Merged[i]),
+                   color = colnames(Enviro_Merged[j]),
+                   legend = "none",
+                   palette = "npg",
+                   add = "jitter"
+    )
+    print(
+      p
+      #   #    + stat_compare_means(aes(label = paste0(..method.., ", p-value = ", ..p.format.., " (", ifelse(..p.adj.. > 0.05, "not significant", ..p.signif..), ")")),
+      #   #   method = method1, label.y = max(y[, i], na.rm = TRUE)
+      #   # )
+      + stat_compare_means(comparisons = my_comparisons, method = method2, label = "p.format") # remove if p-value of ANOVA or Kruskal-Wallis test >= 0.05
+    )
+    MultiPlot[[i]]<-p+ stat_compare_means(comparisons = my_comparisons, method = method1, label = "p.format")  
+  }
+}
+do.call("grid.arrange",c(as.list(MultiPlot)[-1],ncol=3,left = 3,right=3,top=10))
+```
+
+```{r PCA on wetland soil data,fig.width=7,fig.height=8}
+library(psych)
+# view(Enviro_Merged)
+PC<-Enviro_Merged %>% dplyr::select(-Type) %>% 
+  stats::prcomp(center = T,scale. = T,retx = T)
+# names(PC)
+PC$scale
+print(PC)
+summary(PC)
+#Check multicollinearity
+pairs.panels(PC$x,
+             gap = 0,
+             pch = 21,
+             bg = c("#FF0066FF", "#328C97FF", "#011A51FF")[Enviro_Merged$Type])
+#Biplot
+#base R
+# biplot(PC)
+#Fancy
+plotPCA <- ggplot2::autoplot(PC,data=Enviro_Merged,
+                             colour="Type",shape="Type",size = 3,
+                             loadings = TRUE, loadings.colour = 'grey20',
+                             loadings.label.colour='darkblue', loadings.label = TRUE, loadings.label.size = 4,
+                             loadings.label.repel=TRUE,
+                             loadings.label.hjust = 0,
+                             loadings.label.vjust = 0)+
+  get_theme()+
+  theme(legend.position = "none")+
+  scale_x_reverse()+
+  custom_colours+
+  custom_shape
+plotPCA
+
+```
+
+```{r Combine PCA and NMDS plots,fig.height=8,fig.width=14}
+#with patchwork
+(plotPCA|PlotMDS)/guide_area()+
+  plot_layout(guides = "collect",widths = c(2,1),heights = unit(c(15, 1), c('cm','cm')))+
+  plot_annotation(tag_levels = "A", theme(plot.tags = element_text(size = 24, face = "bold"),plot.title = ""))
+
+ggsave(filename = here::here("Plots for the manuscript","MDS PCA v4.jpeg"),height = 8,width = 14,units = "in",dpi = 300)
+
+```
+
+```{r Tip to Tip,fig.width=8,fig.height=5}
+#Hclust of ff species.
+#Calculate a distance matrix
+Plot_Dist_SFF<-vegdist(CountMatrix_SFF,method = "bray")
+
+#Perform hierarchical clustering (insensitive to the number of levels)
+Plot_Clust_SFF<-hclust(Plot_Dist_SFF, method = "ward.D2") %>% as.dendrogram()
+
+# Rotate some nodes
+Plot_Clust_SFF<-dendextend::rotate(Plot_Clust_SFF,order = c(2,1,3))
+# plot(Plot_Clust_SFF,las = 1,horiz = 2,
+#      main = "Cluster diagram of forest plot similarity",
+#      xlab = "Plot",
+#      ylab = "B-C Distance")
+# rect.hclust(Plot_Clust_SFF, 2, border="red") 
+# rect.hclust(Plot_Clust_SFF, 3, border="blue")
+
+#Hclust of soil
+#Calculate a distance matrix
+Soil_Dist_SFF<-Enviro_Stand %>% vegdist(method = "euclidean")
+
+#Perform hierarchical clustering (insensitive to the number of levels)
+Soil_Clust_SFF<-hclust(Soil_Dist_SFF, method = "ward.D2") %>% as.dendrogram()
+
+#Rotate some nodes
+# Soil_Clust_SFF<-dendextend::rotate(Soil_Clust_SFF,order = c(2,1,3))
+
+# plot(Soil_Clust_SFF,las = 1,
+#      # hang = -1,
+#      cex = 1,horiz = T,
+#      main = "Cluster diagram of forest plot similarity",
+#      xlab = "Plot",
+#      ylab = "Euclidean Distance")
+# rect.hclust(Soil_Clust_SFF, 2, border="red")
+# rect.hclust(Soil_Clust_SFF, 3, border="blue")
+
+# Customize these dendrograms, and place them in a list
+dl <- dendlist(
+  Plot_Clust_SFF %>% 
+    set("labels",c(str_replace(labels(Plot_Clust_SFF),"SFF","Plot "))) %>% 
+    set("labels_col", value = myColours[c(2,1,3)], k=3) %>%
+    set("labels_cex",1.2) %>%
+    set("branches_lwd",4) %>% 
+    # set("leaves_pch",c(rep(16,2),rep(15,3),rep(17,4))) %>% 
+    # set("leaves_cex", 2) %>%  # node point size
+    # set("leaves_col", c(rep(myColours[2],2),rep(myColours[1],3),rep(myColours[3],4))) %>%
+    set("branches_lty", 1) %>%
+    set("branches_k_color", value = myColours[c(2,1,3)], k = 3),
+  Soil_Clust_SFF %>% 
+    set("labels",c(str_replace(labels(Soil_Clust_SFF),"SFF","Plot "))) %>% 
+    set("labels_col", value = myColours[c(2,1,3)], k=3) %>%
+    set("labels_cex",1.2) %>% 
+    set("branches_lwd",4) %>% 
+    # set("leaves_pch",c(rep(16,2),rep(15,3),rep(17,4))) %>% 
+    # set("leaves_cex", 2) %>%  # node point size
+    # set("leaves_col", c(rep(myColours[2],2),rep(myColours[1],3),rep(myColours[3],4))) %>%
+    set("branches_lty", 1) %>%
+    set("branches_k_color", value = myColours[c(2,1,3)], k = 3)
+)
+
+# Plot them together
+jpeg(filename =  here::here("Plots for the manuscript","Tanglegram v3.jpeg"),height = 5,width = 8,units = "in",res = 300)
+tanglegram(dl, main_left = "Species Composition",main_right = "Soil Chemistry",cex_main = 1.8,
+           lab.cex = 1.4,
+           sort = F,
+           common_subtrees_color_lines = FALSE,
+           highlight_distinct_edges  = TRUE,
+           highlight_branches_lwd=T, 
+           margin_inner=4,
+           margin_outer = 6,
+           lwd=4,
+           dLeaf_left = -0.05,
+           dLeaf_right = 0.3,
+           columns_width = c(6,3,6),
+           axes = T
+)
+dev.off()
+
+# ggsave(filename = here::here("Plots for the manuscript","Tanglegram v3.jpeg"),height = 5,width = 8,units = "in",dpi = 300)
+```
+
+#### Correspondence Analysis
+NMDS isn't necessarily the best way to connect environmental variables to site x species matrices. Based heavily on the guides by https://uw.pressbooks.pub/appliedmultivariatestatistics/chapter/ca-dca-and-cca/ and https://www.davidzeleny.net/anadat-r/doku.php/en:ca_dca_examples.
+```{r DCA,fig.cap="Detrended Correspondence Analysis. It looks like the first axis is probably correlated with flooding depth and duration."}
+#DCA tells us whether the composition of the data is homogenous or heterogeneous. The length of the axes (in S.D units) is the relevant value. If the first axis >=4, it's a wide gradient and a unimodal ordination method like CCA is appropriate. If <4 then a linear ordination like RDA is more appropriate.
+
+#What's the appropriate community matrix to use? Abundance based on DBH (AbundMatrix), Counts (CountMatrix), or presence-absence (PAMatrix)? They all produce  different results. Answer: PA is not appropriate, because it obscures abundance, which is the whole point.
+
+#I don't have good in-situ environmental data (soil and water) for the TFF plots, so I can't use them. I've created a subset of the data for just the swamp plots.
+DCA1<-decorana(log1p(AbundMatrix_SFF))
+
+plot(DCA1,
+     choices=c(1,2),
+     origin=TRUE,
+     display="both",
+     cex = 0.8,
+     cols = c(1,2))
+
+text(DCA1,
+     display = c("sites","species"),
+     choices=c(1,2),
+     origin=TRUE,
+     cex = 0.8)
+
+#Look at the scores of the first two axes. 
+weights(DCA1)
+
+scores(DCA1, display="sites", choices=1:4,
+       origin=TRUE, tidy=FALSE)
+# scaled_Abund<-prcomp(AbundMatrix,scale. = T)
+# scaled_Abund$rotation<--1*scaled_Abund$rotation
+# scaled_Abund$rotation
+# scaled_Abund$x<--1*scaled_Abund$x
+# head(scaled_Abund$x)
+# 
+# autoplot(scaled_Abund,data = N_indiv, colour = "Plot2")
+```
+```{r CA because long gradients, inexplicably. }
+#Based on https://www.davidzeleny.net/anadat-r/doku.php/en:rda_cca_examples
+CCA1<-cca(log1p(AbundMatrix_SFF)~StemDen_sub$Type[1:9])
+# cca(log1p(AbundMatrix_SFF))
+CCA1
+
+ordiplot(CCA1,type = "point")#How very triangular.
+
+anova(CCA1) #Is the ordination significant? Apparently so. Species
+
+anova(CCA1,by = 'axis')#Which axes are significant? Just axis 1.
+
+ordiplot(CCA1,display = c('sp','cn'),type='n')
+orditorp(CCA1,display = 'sp',priority = colSums(AbundMatrix_SFF))
+```
+
+```{r CCA in which we add the environmental variables, eval=FALSE, fig.height=14, fig.width=14, include=FALSE}
+#Constrained/cannonical correspondence analysis. Maximizes correlation between species and sample scores after using multiple linear regressions to constrain each sample unit to be a linear combination of the measured environmental variables.
+
+#+Nitrogen+Carbon+Al.308.215+Fe.259.940+K.769.897+Ca.315.887+P.213.618+Mn.257.610
+#Run the cca:
+CCA2<-cca(log1p(AbundMatrix_SFF) ~ Organic.Matter+Fe+Ca,
+          data = Enviro_Stand)
+
+summary(CCA2)
+
+plot(CCA2,choices = c(1,2),display = c("sites","bp"),type = "text")
+
+#Do a test for significance with an ANOVA
+anova(CCA2)#Not significant
+
+#Do a test for significance with an ANOVA
+anova(CCA2,by = "axis")#Not significant
+```
+There.
+
+```{r Reformat the CCA ordination with ggplot, fig.width=7,fig.height=6}
+#extracting the data as data frame; env data
+veg_1 = as.data.frame(CCA2$CCA$biplot)
+veg_1$env = row.names(veg_1)
+
+#extracting the data; genusv
+veg_2 = as.data.frame(CCA2$CCA$v)
+veg_2$species = row.names(veg_2)
+
+
+plot = ggplot() +
+  geom_point(data = veg_2, aes(x = CCA1, y = CCA2), color = "red") #+
+# geom_point(data =
+#              veg_1, aes(x = CCA1, y = CCA2), color = "blue")
+
+plot
+
+plot +
+  geom_text_repel(data = veg_2,
+                  aes(x = CCA1, y = CCA2, label = species),
+                  nudge_y = -0.05,
+                  max.overlaps = 12) +
+  theme_bw() +
+  geom_segment(
+    data = veg_1,
+    aes(
+      x = 0,
+      y = 0,
+      xend = CCA1,
+      yend = CCA2
+    ),
+    arrow = arrow(length = unit(0.25, "cm"))
+  ) +
+  geom_text_repel(
+    data = veg_1,
+    aes(x = CCA1, y = CCA2, label = env),
+    nudge_y = -0.05,
+    color = "blue",
+    size = 3
+  ) +
+  theme(axis.text = element_text(size = 12),
+        axis.title = element_text(size = 10))
+```
+
+#### Dominant Species
+
+The species composition of all three forested wetlands are substantially different from one another and from of TFF. There are some species in common across two or three forest types, but most display a clear preference for one habitat<!-- , and their occurrence in others could be characterized as accidental -->. For example, *Diopsyros iturensis* occurs in both SFF and TFF, but at vastly different frequencies: `r Top.SFF %>% filter(Fullname=="Diospyros iturensis") %>% select(CountHect)` stems ha^-1^ greater than 10 cm DBH in SFF and `r round(Top.TFF %>% filter(Fullname=="Diospyros iturensis") %>% select(CountHect),1)` stems ha^-1^ in TFF. *Dichostemma glaucescens*, which occurred in three forest types, is perhaps the closest to a true generalist of all species collected, but its distribution is far from even: `r Top.SFF %>% filter(Fullname=="Dichostemma glaucescens") %>% select(CountHect)` stems ha^-1^ in SFF, `r round(Top.PFLF %>% filter(Fullname=="Dichostemma glaucescens") %>% select(CountHect),0)` stems ha^-1^ in PFLF, and `r round(Top.TFF %>% filter(Fullname=="Dichostemma glaucescens") %>% select(CountHect))` stems ha^-1^ in TFF. Dominant species and large canopy trees are completely different.
+
+```{r Figure 1: Comparisons of Top Species, fig.height=7, fig.width=12,fig.cap= "Twenty most abundant species from three forest types, ranked by their contribution to the total basal area and stem density. Coloured bars indicate species which occured in more than one forest type. Grey bars indicate species which occurred in only one forest type.", message=FALSE, warning=FALSE}
+#####Histograms of ranked basal area####
+ggarrange(
+  # Top.SFF %>% 
+  #   arrange(desc(BApct)) %>% 
+  #   slice(1:20) %>%
+  #   ggplot(aes(reorder(Fullname,-BApct),BApct,fill=Olap))+
+  #   geom_col()+custom_fill+#express this as a proportion of each class?
+  #   labs(x="",y="Percent of total basal area",title = "Abundance of Tree Species in SFF Plots")+
+  #   theme(axis.text.x=element_text(angle = -45, hjust = 0.02,vjust = 0.5),legend.position="none",plot.margin = unit(c(0.2,2,0.3,0),'cm')),
+  Top.SFF %>% 
+    arrange(desc(CountHect)) %>% 
+    slice(1:20) %>%
+    ggplot(aes(reorder(Fullname,-CountHect),CountHect,fill=Olap))+
+    geom_col()+
+    # ylim(c(0,255))+
+    custom_fill+#express this as a proportion of each class?
+    labs(x="",y="Number of Stems per hectare",title = "Abundance of Tree Species in SFF Plots")+
+    theme(axis.text.x=element_text(angle = -45, hjust = 0.02,vjust = 0.5)),
+  # Top.TFF %>% 
+  #   arrange(desc(BApct)) %>% 
+  #   slice(1:20) %>%
+  #   ggplot(aes(reorder(Fullname,-BApct),BApct,fill=Olap))+
+  #   geom_col()+custom_fill+
+  #   labs(x="",y="Percent of total basal area",title = "Abundance of Tree Species in TFF Plots")+
+  #   theme(axis.text.x=element_text(angle = -45, hjust = .020,vjust = .5),legend.position="none",plot.margin = unit(c(0.2,2,0.3,0),'cm')),
+  Top.TFF %>% 
+    arrange(desc(CountHect)) %>% 
+    slice(1:20) %>%
+    ggplot(aes(reorder(Fullname,-CountHect),CountHect,fill=Olap))+
+    geom_col()+
+    # ylim(c(0,255))+
+    custom_fill+
+    labs(x="",y="Number of Stems per hectare",title = "Abundance of Tree Species in TFF Plots")+
+    theme(axis.text.x=element_text(angle = -45, hjust = .020,vjust = .5)),
+  # Top.PFF %>% 
+  #   arrange(desc(BApct)) %>% 
+  #   slice(1:20) %>%
+  #   ggplot(aes(reorder(Fullname,-BApct),BApct,fill=Olap))+
+  #   geom_col()+custom_fill+
+  #   labs(x="",y="Percent of total basal area",title = "Abundance of Tree Species in PFF Plots")+
+  #   theme(axis.text.x=element_text(angle = -45, hjust = .020,vjust = .5),legend.position="none",plot.margin = unit(c(0.2,2,0.3,0),'cm')),
+  # Top.PFF %>% 
+  #   arrange(desc(CountHect)) %>% 
+  #   slice(1:20) %>%
+  #   ggplot(aes(reorder(Fullname,-CountHect),CountHect,fill=Olap))+
+  #   geom_col()+custom_fill+
+  #   labs(x="",y="Number of Stems per hectare",title = "")+
+  #   theme(axis.text.x=element_text(angle = -45, hjust = .020,vjust = .5)),
+  # Top.PFTF %>%
+  #   arrange(desc(BApct)) %>%
+  #   slice(1:20) %>%
+  #   ggplot(aes(reorder(Fullname,-BApct),BApct,fill=Olap))+
+  #   geom_col()+custom_fill+
+  #   labs(x="",y="Percent of total basal area",title = "Abundance of Tree Species in PFTF Plots")+
+  #   theme(axis.text.x=element_text(angle = -45, hjust = .020,vjust = .5),legend.position="none",plot.margin = unit(c(0.2,2,0.3,0),'cm')),
+  Top.PFTF %>%
+    arrange(desc(CountHect)) %>%
+    slice(1:20) %>%
+    ggplot(aes(reorder(Fullname,-CountHect),CountHect,fill=Olap))+
+    geom_col()+
+    # ylim(c(0,255))+
+    custom_fill+
+    labs(x="",y="Number of Stems per hectare",title = "Abundance of Tree Species in PFTF Plots")+
+    theme(axis.text.x=element_text(angle = -45, hjust = .020,vjust = .5)),
+  # Top.PFLF %>%
+  #   arrange(desc(BApct)) %>%
+  #   slice(1:20) %>%
+  #   ggplot(aes(reorder(Fullname,-BApct),BApct,fill=Olap))+
+  #   geom_col()+custom_fill+
+  #   labs(x="Species",y="Percent of total basal area",title = "Abundance of Tree Species in PFLF Plots")+
+  #   theme(axis.text.x=element_text(angle = -45, hjust = .020,vjust = .5),legend.position="none",plot.margin = unit(c(0.2,2,0.3,0),'cm')),
+  Top.PFLF %>%
+    arrange(desc(CountHect)) %>%
+    slice(1:20) %>%
+    ggplot(aes(reorder(Fullname,-CountHect),CountHect,fill=Olap))+
+    geom_col()+
+    # ylim(c(0,255))+
+    custom_fill+
+    labs(x="",y="Number of Stems per hectare",title = "Abundance of Tree Species in PFLF Plots")+
+    theme(axis.text.x=element_text(angle = -45, hjust = .020,vjust = .5)),
+  nrow = 2,ncol = 2,common.legend = F
+)
+
+#####A better way?#####
+# ggplot(Top.Species %>% arrange(desc(CountHect)) %>% slice(1:20),aes(reorder(Species,-BApct),BApct,group = `Forest Type`))+
+# geom_col()+
+# Top.Species %>% group_by(`Forest Type`) %>% arrange(desc(CountHect)) %>% slice(1:20) %>% ggplot(aes(reorder(Fullname,-CountHect),CountHect,fill = Olap))+geom_col()+facet_wrap(~ `Forest Type`) +custom_fill
+```
+
+As a percentage of basal area, *Guibourtia demeuseii* and *Ceiba pentandra* are the most abundant canopy trees in SFF, and *Diospyros iturensis* is the most common understory tree. Together, these three species make up `r abs(round(sum(sort(desc(Top.SFF$BApct))[1:3]),1))`% of the basal area. Permanently flooded swamps have a similarly homogeneous composition, with *Sterculia subviolacea, Scottellia orientalis*, and *Strephonema manii* making up `r abs(round(sum(sort(desc(Top.PFTF$BApct))[1:3]),1))`% of basal area. PFLF has one of the most homogeneous compositions based on stem density, with *Lasiodiscus palustris* being overwhelimingly dominant. *Terre Ferme* forests are much more diverse and heterogeneous, with even the most abundant species contributing less than 10% of basal area.
+
+```{r Table 1: Ranked Abundance, fig.cap="Table 1: Ten most abundant species by basal area for each forest type", fig.height=6, fig.width=16,paged.print=TRUE}
+####Table of most abundant species####
+#add vertical bars? i tried.
+require(knitr)
+library(kableExtra)
+kables(list(
+  kable(Top.SFF %>% #top ten by BA
+          dplyr::select(Fullname,BApct,CountHect) %>%       
+          arrange(desc(BApct)) %>%
+          slice(1:10),
+        col.names = c("Species","Percent of Basal Area","Stems per Hectare"),
+        caption = "Top ten SFF species by basal area", align = "lcc",
+        digits = 2) %>% 
+    kable_styling(full_width = F,position = "float_left"),
+  kable(Top.TFF %>% #top ten by BA
+          dplyr::select(Fullname,BApct,CountHect) %>%       
+          arrange(desc(BApct)) %>%
+          slice(1:10),
+        col.names = c("Species","Percent of Basal Area","Stems per Hectare"),
+        caption = "Top ten TFF species by basal area", align = "lcc",
+        digits = 2)%>% 
+    column_spec(1,border_left = T) %>% 
+    column_spec(3,border_right = T) %>% 
+    kable_styling(full_width = F,position = "center"),
+  # kable(Top.PFF %>% #top ten by BA
+  #    select(Fullname,BApct,CountHect) %>%       
+  #    arrange(desc(BApct)) %>%
+  #    slice(1:10),
+  #  col.names = c("Species","Percent of Basal Area","Stems per Hectare"),
+  #  caption = "Top ten TFF species by basal area", align = "lcc",
+  #  digits = 2)%>% 
+  #   column_spec(1,border_left = T) %>% 
+  #   column_spec(3,border_right = T) %>% 
+  #   kable_styling(full_width = F,position = "center"),
+  kable(Top.PFTF %>% #top ten by BA
+          dplyr::select(Fullname,BApct,CountHect) %>%
+          filter(Fullname!="?") %>% 
+          arrange(desc(BApct)) %>%
+          slice(1:10),
+        col.names = c("Species","Percent of Basal Area","Stems per Hectare"),
+        caption = "Top ten PFTF species by basal area", align = "lcc",
+        digits = 2)%>%
+    column_spec(1,border_left = T) %>%
+    column_spec(3,border_right = T) %>%
+    kable_styling(full_width = F,position = "float_right"),
+  kable(Top.PFLF %>% #top ten by BA
+          dplyr::select(Fullname,BApct,CountHect) %>%
+          arrange(desc(BApct)) %>%
+          slice(1:10),
+        col.names = c("Species","Percent of Basal Area","Stems per Hectare"),
+        caption = "Top ten PFLF species by basal area", align = "lcc",
+        digits = 2)%>%
+    kable_styling(full_width = F,position = "float_right")
+)
+)
+```
+
+To really belabor the point, here's a rank-abundance curve, which reinforces the greater heterogeneity of Terre Ferme forest. The steeper slope of the SFF and PFTF indicates the dominance of a few common species, while the flat slope of TFF shows greater evenness. SFF is a little flatter than PFTF, but not by much. There might be some evidence for flatter curves in places with less flooding, but I wouldn't hang my hat on it. It's also possible that the pattern would change if I used stem density rather than basal area.
+
+```{r Figure 3: Rank Abundance Curves, fig.cap="Rank-abundance curves for each of three forest types: permanently flooded swamp (PFTF, pink squares), message=FALSE, warning=FALSE, paged.print=FALSE, permanently flooded thicket (PFLF, green circles) seasonally flooded forest (SFF, blue triangles), and Terre Ferme forest (TFF, purple diamonds)",fig.height=5.5,fig.width=6}
+#Plot Rank Abundance #
+
+# ggplot()+
+#   geom_point(data = Top.SFF,aes(x=BApct.rank,y=BApct),shape = "triangle",alpha=.5)+
+#   geom_point(data = Top.TFF,aes(x=BApct.rank,y=BApct),shape = "square",alpha=.5)+
+#   geom_point(data = Top.PFTF,aes(x=BApct.rank,y=BApct),shape = "circle" , alpha=.5)+
+#   yscale("log10", .format = TRUE)+custom_colours+
+#   ggtitle("Rank Abundance curves for seasonally flooded and Terre Ferme forest species")
+####By Basal Area####
+Top.Species %>% 
+  ggplot(aes(x=BApct.rank,y=BApct))+
+  geom_point(aes(colour = `Forest Type` ,shape = `Forest Type`),alpha=.8,size=2.25)+
+  scale_color_manual(values = myColours)+custom_shape+
+  labs(x="Ranked proportion of basal area per plot",y="Percentage of basal area per plot (log)",title = "")+
+  theme_bw()+
+  # guides(shape=F)+
+  # custom_colours+
+  yscale("log10",.format = T)
+
+####By Stems####
+# Top.Species<-as.data.frame(Top.Species %>% group_by(`Forest Type`) %>% mutate(stemRank = frank(-CountHect,ties.method = "dense")))
+# Top.Species %>% 
+#   ggplot(aes(x=stemRank,y=CountHect))+
+#   geom_point(aes(colour = `Forest Type` ,shape = `Forest Type`),alpha=.8,size=2.25)+
+#   scale_color_manual(values = myColours)+custom_shape+
+#   labs(x="Ranked proportion of stems per hectare",y="Stems per hectare (log)",title = "")+
+#   theme_bw()+
+#   # guides(shape=F)+
+#   # custom_colours+
+#   yscale("log10",.format = T)
+```
+
+```{r Venn Diagrams showing overlap between species in plots, eval=FALSE, include=FALSE}
+library(eulerr,lib.loc = my_directory)
+library(polylabelr,lib.loc = my_directory)
+
+####In the first case: Aggregated by forest type only####
+# We want a named vector with the forest type(s) and the total number of species that occurred there, exclusively.
+Type_group<-Top.Species %>% group_by(`Forest Type`,Olap) %>% count(Olap)
+Type_group$Olap<-as.character(Type_group$Olap)
+Type_group$`Forest Type`<-as.character(Type_group$`Forest Type`)
+Type_group<-Type_group %>% mutate(Olap=ifelse(Olap=="Unique",`Forest Type`,Olap))
+
+fit1 <- euler(as.matrix(Type_group[1:4,2:3]))
+
+plot(fit1)
+
+####In the second case: Grouped by forest plot####
+lev<-levels(as.factor(PlotData_All$Plot2))
+plcom<-c()
+
+
+
+```
+
+#### Indicator Species
+
+```{r Indicator Species Analysis, include=FALSE}
+# library(indicspecies)
+####Indicator Species Analysis####
+#Essentially: How strongly does the presence of a species in a site predict that that site belongs to a particular site group?
+IndVal = multipatt(CountMatrix, #A site x species abundance matrix
+                   enviro$enviro, # A vector of group identities
+                   func = "IndVal.g", # The function used to compute indicator values. In this case IndVal.g for individual-based abundance data (counts).
+                   max.order = 1, #How many possible combinations are accepted? 1 = just the original habitats, no combinations.   
+                   control = how(nperm = 999)) #Number of permutations for the monte carlo simulation.
+summary(IndVal, indvalcomp=TRUE)
+# summary(IndVal$sign, alpha=0.05)
+summary(IndVal, alpha=1)
+# IndVal$sign
+
+#Assess species ecological preferences using correlation indices (fidelity) via the point biserial correlation coefficient
+#Essentially: How strong is the preference for each species for each habitat (based on abundance data)?
+# PAMatrix<-ifelse(CountMatrix>0,1,0)
+PBCC<-multipatt(CountMatrix,
+                enviro$enviro,
+                func = "r.g", #r.g controls for the size of the groups, r. does not. What's more appropriate, given the vastly different sizes of my groups?
+                # max.order = 4,
+                control = how(nperm = 999))
+# view(PBCC$str)
+summary(PBCC)
+
+#Assess species ecological preferences using correlation indices (fidelity) via Pearson’s phi coefficient of association (Chytrý et al. 2002)
+#Essentially: How strong is the preference for each species for each habitat?
+#The difference between this and the PBCC is that this uses a binary matrix (Presence/absence)
+phi<-multipatt(PAMatrix,
+               enviro$enviro,
+               func = "r.g", 
+               # max.order = 4,
+               control = how(nperm = 999),
+               allow.negative = T) #Test for habitat avoiders
+# view(phi$str)
+summary(phi)
+# summary(phi,alpha = 0.5)
+
+# #How many species are TFF specialists? (P<0.05)
+# 14/234*100
+# #How many species are SFF specialists? (P<0.05)
+# 17/234*100
+# #How many species are PFF specialists? (P<0.05)
+# 2/234*100
+```
+
+This unsightly table shows the results of Pearson's phi coefficient of association (Chytrý et al. 2002), a correllational index that assesses how strongly each species is associated with each habitat or group of habitats. Only species with a significant relationship are shown.
+The logic here is really the opposite of a typical indicator species analysis. Rather than saying "if species A,B, and C are present, what is the probability that I'm in habitat Y?", this test says "to what extent does each species prefer or avoid a given habitat or combination of habitats?". For example, *Sterculia subviolacea* is found exclusively in PFTF, and so *phi* = 1. I think that any species which was found abundantly in only one habitat will score 1, and could be considered the true specialists. Species with a lower *phi*  still have a significant association with a particular habitat, but occasionally occur elsewhere. The last group (PFTF+PFLF) contains a couple of crossover species: *Lasiodiscus* and *Scottellia*. *Strombosiopsis tetrandra* has a negative association with this pair of habitats, I think because it's found in both TFF and SFF, but never PFTF or PFLF. The small number of species significantly associated with more than one habitat is a good indication of the level of specialization we're seeing. If there were real generalists present, we'd expect to see more species associated with more than one group.
+
+```{r Present Pearsons Phi}
+#Assess species ecological preferences using correlation indices (fidelity) via Pearson’s phi coefficient of association (Chytrý et al. 2002)
+#Essentially: How strong is the preference for each species for each habitat?
+summary(phi)
+```
+
+### Sample Coverage
+
+Sample coverage for SFF is pretty good, those for PFLF and PFTF less so, but they're far better than last year. Obviously there's more to be done here, but this shows that our 1/4 ha plots were reasonably effective at capturing the diversity that's present, at least when we have enough of them. Depending on which Hill number you use (0=Richness, 1=Shannon, 2=Simpson), the curves have either already flattened out or are right on the edge of doing so. TFF still has some room to go, due to the much higher species diversity.
+```{r Species overlap within and between forest types using Jaccard similarity index}
+jaccard<-vegan::vegdist(PAMatrix,method = "jaccard")
+# autoplot(jaccard)#The signal seems pretty clear.
+
+# r_names <- rownames(as.matrix(jaccard))
+# c_names <- colnames(as.matrix(jaccard))
+jaccard_df<- as.data.frame(as.matrix(jaccard))
+
+jaccard_df_long <- jaccard_df %>% 
+  rownames_to_column('site_1') %>% 
+  pivot_longer(cols = SFF1:TFF9, 
+               names_to = 'site_2',
+               values_to = 'dist')
+
+jaccard_df_long <- left_join(jaccard_df_long, enviro %>% dplyr::select(Plot2,enviro),by=join_by(site_1==Plot2))
+names(jaccard_df_long)[4]<-"enviro_1"
+
+jaccard_df_long <- left_join(jaccard_df_long, enviro %>% dplyr::select(Plot2,enviro),by=join_by(site_2==Plot2))
+names(jaccard_df_long)[5]<-"enviro_2"
+
+jaccard_df_long<-jaccard_df_long %>% dplyr::filter(dist!=0)#removing self-distances.
+
+#Within and Between Forest Types
+#plot
+jaccard_df_long %>%
+  # dplyr::filter(enviro_1==enviro_2) %>% 
+  ggplot(aes(x= enviro_1, y= dist))+
+  geom_boxplot(aes(colour = enviro_2),box.linewidth = 0.8,show.legend = T)+
+  # geom_jitter(aes(colour = enviro_2))+
+  custom_colours+
+  get_theme()+
+  # theme(legend.position = "bottom")+
+  scale_x_discrete(labels=c("Permanently Flooded Low Forest"  = "Permanently Flooded\nLow Forest" , "Permanently Flooded Tall Forest" = "Permanently Flooded\nTall Forest",
+                            "Seasonally Flooded Forest" = "Seasonally\nFlooded Forest","Terre Ferme Forest" = "Terre Ferme\nForest"))+
+  guides(color=guide_legend(nrow = 2,byrow=T))+
+  # stat_summary(fun = mean, geom="text", vjust=-0.7,aes(label = paste("Mean:",round(after_stat(y),digits = 1))))+
+  # stat_compare_means(comparisons = myComparisons, label = "p.signif",hide.ns = F ,method = "t.test", exact = F)+
+  labs(#title = "Species composition similarity between forest types",
+    x = "",
+    y = "Jaccard Similarity Index")
+
+ggsave(filename = here::here("Plots for the manuscript","Jaccard index v3.jpeg"),height = 6,width = 9,units = "in",dpi = 300)
+#summary stats
+# jaccard_df_long %>%
+#   dplyr::filter(enviro_1!=enviro_2) %>%
+#   dplyr::group_by(enviro_1) %>%
+#   summarise(fivenum(dist),
+#             sd(dist),
+#             mean(dist))
+
+# with(jaccard_df_long,tapply(dist, list(enviro_1), function(x){c(fivenum(x),mean(x),sd(x))}))
+```
+
+```{r Species overlap within and between forest types using percentage similarity}
+perc_sim<-vegan::vegdist(AbundMatrix,method = "bray")
+autoplot(perc_sim)#The signal seems pretty clear.
+
+# r_names <- rownames(as.matrix(perc_sim))
+# c_names <- colnames(as.matrix(perc_sim))
+perc_sim_df<- as.data.frame(as.matrix(perc_sim))
+
+perc_sim_df_long <- perc_sim_df %>% 
+  rownames_to_column('site_1') %>% 
+  pivot_longer(cols = SFF1:TFF9, 
+               names_to = 'site_2',
+               values_to = 'dist')
+
+perc_sim_df_long <- left_join(perc_sim_df_long, enviro %>% dplyr::select(Plot2,enviro),by=join_by(site_1==Plot2))
+names(perc_sim_df_long)[4]<-"enviro_1"
+
+perc_sim_df_long <- left_join(perc_sim_df_long, enviro %>% dplyr::select(Plot2,enviro),by=join_by(site_2==Plot2))
+names(perc_sim_df_long)[5]<-"enviro_2"
+
+perc_sim_df_long<-perc_sim_df_long %>% dplyr::filter(dist!=0)#removing self-distances.
+
+#Within and Between Forest Types
+#plot
+perc_sim_df_long %>%
+  # dplyr::filter(enviro_1==enviro_2) %>% 
+  ggplot(aes(x= enviro_1, y= dist))+
+  geom_boxplot(aes(colour = enviro_2),box.linewidth = 0.8,show.legend = T)+
+  # geom_jitter(aes(colour = enviro_2))+
+  custom_colours+ theme_bw()+
+  # stat_summary(fun = mean, geom="text", vjust=-0.7,aes(label = paste("Mean:",round(after_stat(y),digits = 1))))+
+  # stat_compare_means(comparisons = myComparisons, label = "p.signif",hide.ns = F ,method = "t.test", exact = F)+
+  labs(#title = "Species composition similarity between forest types",
+    x = "Forest Type",
+    y = "Percentage Similarity (Bray-Curtis Distance)")
+```
+
+```{r Rarefaction and Extrapolation with iNEXT, echo=FALSE, fig.height=5, fig.width=10}
+library(iNEXT)
+
+forest<-PlotData_All %>% group_by(Type2,Fullname)%>%summarise(countSpec=n())
+forest<-pivot_wider(forest,id_cols = Fullname,names_from = Type2,values_from = countSpec)
+forest<-column_to_rownames(forest, "Fullname")
+forest[is.na(forest)]<-0
+# str(forest)
+
+SFF_NEXT<-iNEXT(forest, q=c(0,1,2),  datatype = "abundance",endpoint = 2250)
+
+plot_diver<-ggiNEXT(SFF_NEXT,type = 1, facet.var = "Assemblage")
+# jpeg(filename = "Samp_X_Divers.jpg",width = 3000, height = 1200, units = 'px', quality = 300)
+plot_diver
+# dev.off()
+# 
+# plot_diver2<-ggiNEXT(SFF_NEXT,type = 2,color.var="Assemblage", facet.var = "Assemblage")
+# # jpeg(filename = "Samp_X_Cover.jpg",width = 3000, height = 1200, units = 'px', quality = 300)
+# plot_diver2
+# # dev.off()
+# 
+# plot_diver3<-ggiNEXT(SFF_NEXT,type = 3,color.var="Assemblage", facet.var = "Assemblage")
+# # jpeg(filename = "Cover_X_Divers.jpg",width = 3000, height = 1200, units = 'px', quality = 300)
+# plot_diver3#+ facet_wrap(~Assemblage, ncol=13)
+# dev.off()
+```
+
+### Comparisons of Structure and Diversity
+
+<!-- Species richness is significantly lower in SFF compared to TFF for both small and medium-sized trees. In the largest size class (\>80 cm DBH), richness and diversity are lower in SFF but the differences are not quite significant. We need more data to say for sure. I'm unable to present results for large trees for PFTF, as we did not measure the 1 ha plot of large trees. -->
+
+```{r Generate summary tables for plotting, fig.height=5, fig.width=9, include=FALSE}
+stat_box_data <- function(y, upper_limit = max(All_Rich$richness) * 1.15) {
+  return( 
+    data.frame(
+      y = 0.95 * upper_limit,
+      label = paste('count =', length(y), '\n',
+                    'mean =', round(mean(y), 1), '\n')
+    )
+  )
+}
+
+#diversityresult depends on biodiversityR
+##Standardizing all of these measurements on a per-hectare basis.
+##This means multiplying values by the size of the plot or subplot in question.
+##<10 cm DBH cohort##
+#Summarise by plot
+SmallTree_sub<-PlotData_All %>% 
+  filter(DBH<10 & Subplot==1) %>% 
+  group_by(Plot2) %>% 
+  summarise(Stem_Den=n()*100,#Multiply by 100 since these stems come from the 10x10 m subplot.
+            BA_Hect=sum(BA)*100,
+            richness=n_distinct(Fullname),
+            Type=unique(Type2))
+#Summarise by plot and species
+N_Small<-PlotData_All %>%
+  filter(DBH<10 & Subplot==1) %>%
+  group_by(Plot2,Fullname) %>%
+  summarise(n=n(),
+            BA=sum(BA),#This is fine, because it's calculating the totals for individual species on a per-plot basis.
+            BA.Hect=sum(BA)*100)
+#Count Matrix
+CountSmall<-pivot_wider(N_Small,id_cols = Plot2,names_from = Fullname,values_from = n)
+CountSmall[is.na(CountSmall)]<-0
+#Simpson
+SimpsonSmall<-diversityresult(CountSmall[,2:ncol(CountSmall)],index = "Simpson",method = "each site", sortit=F, digits=5)
+SmallTree_sub$Simpson<-SimpsonSmall$Simpson
+# SmallTree_sub$Type<-substr(SmallTree_sub$Plot2,1,3)
+
+##10-80 cm DBH cohort##
+#Summarise by plot
+StemDen_sub<-PlotData_All %>% 
+  filter(DBH>=10&DBH<80&is.na(Subplot)==F) %>% #It's important to remove the big trees from the 1 ha superplot!
+  group_by(Plot2) %>% 
+  summarise(Stem_Den=n()*4,#Multiply by 4 since this is the 1/4 ha subplot.
+            BA_Hect=sum(BA)*4,
+            richness=n_distinct(Fullname),
+            Type=unique(Type2))
+#N_indiv was calculated earlier, in chunk 5 (NMDS)
+#Calculate Simpson Diversity
+# CountMatrix<-pivot_wider(N_indiv,id_cols = Plot2,names_from = Fullname,values_from = n)
+# CountMatrix[is.na(CountMatrix)]<-0
+Simpson<-diversityresult(CountMatrix[,2:ncol(CountMatrix)],index = "Simpson",method = "each site", sortit=F, digits=5)
+StemDen_sub$Simpson<-Simpson$Simpson
+# StemDen_sub$Type<-substr(StemDen_sub$Plot2,1,3)
+
+##>80 cm DBH cohort##
+##Summarise by plot
+Big_TF_sum<-Big_TF %>% #These are the big trees from the 4 extra Terre Ferme plots.
+  group_by(Plot) %>% 
+  summarise(Stem_Den=n(),#No multiplication needed, as these are already 1 ha plots
+            BA_Hect=sum(BA),
+            richness=n_distinct(Fullname),
+            Type = "Terre Ferme Forest")
+
+#Applying different summary functions to SFF and Zone C big trees to account for the fact that the plot sizes were different.
+
+BigTree_sub<-PlotData_All %>% #These are the big trees from the FF plots, minus plot 6.
+  # filter(DBH>80&Plot2=="SFF1"|DBH>80&Plot2=="SFF2"|DBH>80&Plot2=="SFF3"|DBH>80&Plot2=="SFF4") %>%#No exclusion based on subplot, because the 10-80 cm size class already captured everything smaller in the 1/4 ha plot.
+  filter(DBH>=80 & Type=="SFF" & Plot2!="SFF6") %>% #All the trees from the SFF plots, minus six because it's missing the 1ha.
+  group_by(Plot2) %>% 
+  summarise(Stem_Den=n(),#No multiplication needed, as these are already 1 ha plots
+            BA_Hect=sum(BA),
+            richness=n_distinct(Fullname),
+            Type = unique(Type2))
+
+BigTree_sub<-rbind(BigTree_sub,PlotData_All %>% #These are the big trees from plot 6, which didn't have the 1ha plot..
+                     filter(DBH>=80&Plot2=="SFF6") %>% 
+                     group_by(Plot2) %>% 
+                     summarise(Stem_Den=n()*4,#times 4 to normalize by hectare
+                               BA_Hect=sum(BA)*4,
+                               richness=n_distinct(Fullname),
+                               Type = unique(Type2)))
+#Not using big trees from zone c because there are problems with multiplying a 1/4 ha, especially with Species Richness.
+# BigTree_ZoC<-PlotData_All %>% #These are the big trees from the Zone C TFF plots.
+#   filter(DBH>=80&Type2=="TFF") %>%#No exclusion based on subplot, because the 10-80 cm size class already captured everything smaller in the 1/4 ha plot.
+#   group_by(Plot2) %>%
+#   summarise(Stem_Den=n()*4,#Multiply by 4 since these are 1/4 ha plots.
+#             BA_Hect=sum(BA)*4,
+#             richness=n_distinct(Fullname),
+#             Type=unique(Type2))
+
+names(Big_TF_sum)<-names(BigTree_sub)
+BigTree_sub<-rbind(BigTree_sub,Big_TF_sum) #Why did I do this? Because the Zone C plots didn't have the 1/ha superplot, and the SFF plots did.
+
+# BigTree_sub<-add_column(BigTree_sub,"Type"=c(rep("SFF",4),rep("TFF",(4))),.after="Plot2")
+
+##Summarise by plot and species-
+#SFF plot series
+N_Big<-PlotData_All %>%
+  filter(DBH>=80&Type=="SFF"& Plot2!="SFF6") %>%
+  group_by(Plot2,Fullname) %>%
+  summarise(n=n(),#No multiplication needed, as these are already 1 ha plots
+            BA=sum(BA))
+N_Big<-rbind(N_Big,PlotData_All %>% 
+               filter(DBH>=80 & Plot2=="SFF6") %>% 
+               group_by(Plot2,Fullname) %>% 
+               summarise(n=n()*4,
+                         BA=sum(BA)*4))
+#BigTree plots
+N_Big_TF<-Big_TF %>% 
+  filter(DBH>=80) %>% 
+  group_by(Plot,Fullname) %>% 
+  summarise(n=n(),#No multiplication needed, as these are already 1 ha plots
+            BA=sum(BA))
+
+names(N_Big_TF)<-names(N_Big)
+N_Big<-rbind(N_Big,N_Big_TF)
+CountBig<-pivot_wider(N_Big,id_cols = Plot2,names_from = Fullname,values_from = n)
+CountBig[is.na(CountBig)]<-0
+#Simpson
+SimpsonBig<-diversityresult(CountBig[,2:ncol(CountBig)],index = "Simpson",method = "each site", sortit=F, digits=5)
+BigTree_sub$Simpson<-SimpsonBig$Simpson
+# BigTree_sub$Type<-c(rep("SFF",4),rep("TFF",4))
+
+#Bind dataframes for all three size cohorts back together.
+All_Rich<-rbindlist(list(SmallTree_sub,StemDen_sub,BigTree_sub),idcol=T,use.names = T)
+All_Rich$.id<-c(rep("2.5 - 10 cm DBH",nrow(SmallTree_sub)),rep("10 - 80 cm DBH", nrow(StemDen_sub)),rep("80+ cm DBH",nrow(BigTree_sub)))
+#Adjust the order of the factors using forcats to get all the plots in the right order.
+# All_Rich<-All_Rich %>% 
+# mutate(.id = fct_reorder(.id,BA,.fun = "median"))
+# All_Rich$Type<-as.factor(substr(paste(All_Rich$Plot2),0,3))
+# All_Rich$Type[All_Rich$Type=="BT"]<-"TFF"
+# All_Rich$Simpson<-
+
+myComparisons<-rev(list(c("Permanently Flooded Tall Forest","Permanently Flooded Low Forest"),c("Permanently Flooded Tall Forest","Seasonally Flooded Forest"),c("Permanently Flooded Tall Forest","Terre Ferme Forest"),c("Permanently Flooded Low Forest","Seasonally Flooded Forest"),c("Permanently Flooded Low Forest","Terre Ferme Forest"),c("Seasonally Flooded Forest","Terre Ferme Forest")))
+```
+
+#### Comparisons by Forest Type
+
+```{r Disaggregated Basal Area,fig.cap="PFLF has a significantly lower basal area than PFTF. The rest show no difference. Orange dots are the means."}
+#####Basal Area####
+Basal_Area<- PlotData_All %>%
+  filter(is.na(Subplot)==F&DBH>=10) %>% 
+  group_by(Plot2) %>% 
+  dplyr::summarise(BAsum=sum(BA)*4,
+                   Type=unique(Type2)) %>% 
+  ggplot(aes(x=Type,y=BAsum,group=Type,colour =Type,shape = Type))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 3.3)+custom_colours+custom_shape+
+  # geom_point(,show.legend = F)+
+  # ylim(0,80)+
+  get_theme()+
+  # annotate("text",x=0.7,y=70,label ="bold(A)",size = 12,parse = T)+
+  # stat_summary(fun = mean, geom="point",colour="orange") +
+  # stat_summary(fun = mean, geom="text", vjust=-0.7,aes(label = paste("Mean:",round(after_stat(y),digits = 1))))+
+  # facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "free")+
+  labs(x="Forest Type",y=expression(Basal ~ Area~ (m^2~ha^-1)))+
+  theme(legend.position = "none",axis.text.x = element_blank(),axis.ticks.x = element_blank())+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif",hide.ns = F ,method = "t.test", exact = F)#+ #not 
+Basal_Area
+```
+
+```{r Disaggregated stem density, fig.cap="There is no significant difference in stem density for any forest type. It is interesting that there seems to be a trend towards more stems with deeper/more prolonged flooding.", message=FALSE, warning=FALSE}
+#####Stem Density#####
+Stem_Density<-PlotData_All %>%
+  filter(is.na(Subplot)==F&DBH>=10) %>% 
+  group_by(Plot2) %>% 
+  dplyr::summarise(Stem_Den=n()*4,
+                   Type=unique(Type2)) %>% 
+  ggplot(aes(x=Type,y=Stem_Den,group=Type,colour =Type,shape = Type))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 3.3)+custom_colours+custom_shape+
+  # geom_point(,show.legend = F)+
+  get_theme()+
+  # stat_summary(fun = mean, geom="point",colour="orange", size=3,show.legend = F) +
+  # stat_summary(fun = mean, geom="text", vjust=-0.7,aes(label = paste("Mean:",round(after_stat(y),digits = 1))))+
+  # facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "free")+
+  labs(x="Forest Type",y=expression(Stem ~ Density ~(Stems~ ha^-1)))+
+  theme(legend.position = "none",axis.text.x = element_blank(),axis.ticks.x = element_blank())+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif",hide.ns = F ,method = "t.test", exact = F)
+
+Stem_Density
+```
+
+```{r Disaggregated species richness, echo=FALSE, fig.cap="TFF has significantly higher species richness relative to all other forest types. No surprises there. The three wetland forest types do not have any significant differences from one another.", message=FALSE, warning=FALSE}
+#####Species Richness#####
+Species_Richness<-PlotData_All %>%
+  filter(is.na(Subplot)==F&DBH>=10) %>% 
+  group_by(Plot2) %>% 
+  dplyr::summarise(SR=n_distinct(Fullname),
+                   Type=unique(Type2)) %>% 
+  ggplot(aes(x=Type,y=SR,group=Type,colour =Type,shape = Type))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 3.3)+custom_colours+custom_shape+
+  # geom_point(show.legend = F)+
+  # stat_summary(fun = mean, geom="point",colour="orange", size=3,show.legend = F) +
+  # stat_summary(fun = mean, geom="text", vjust=-0.7,aes(label = paste("Mean:",round(after_stat(y),digits = 1))))+
+  # facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "free")+
+  labs(x="Forest Type",y="Species Richness")+
+  get_theme()+
+  theme(legend.position = "none",axis.text.x = element_blank(),axis.ticks.x = element_blank())+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif",hide.ns = F ,method = "t.test", exact = F)
+Species_Richness
+```
+
+```{r Disaggregated Simpsons Diversity, echo=FALSE, fig.cap="TFF has significantly higher species richness relative to all other forest types. No surprises there. The three wetland forest types do not have any significant differences from one another.", message=FALSE, warning=FALSE}
+#####Simpson's Diversity#####
+
+Simpson_Diversity<-StemDen_sub %>% 
+  ggplot(aes(x=Type,y=Simpson,group=Type,colour =Type,shape = Type))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 3.3)+custom_colours+custom_shape+
+  # geom_point()+
+  # ggtitle("Comparison of Simpson's Diversity")+
+  # facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "free")+
+  # labs(x="Diameter Size Class",y="Species Richness")+
+  # theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())+
+  # stat_compare_means(comparisons = myComparisons, label = "p.format", method = "t.test", exact = F)
+  # stat_summary(fun = mean, geom="point",colour="orange", size=3,show.legend = F) +
+  # stat_summary(fun = mean, geom="text", vjust=-0.7,aes(label = paste("Mean:",round(after_stat(y),digits = 1))))+
+  # facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "free")+
+  labs(x="Forest Type",y="Species Diversity (Simpson's Index)")+
+  get_theme()+
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank())+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif",hide.ns = F ,method = "t.test", exact = F)+
+  guides(color=guide_legend(nrow = 2,byrow=T))
+Simpson_Diversity
+```
+
+```{r Arrange all four plots, fig.height=8, fig.width=9}
+# ggarrange(Species_Richness,Simpson_Diversity,Basal_Area,Stem_Density,
+#           ncol = 2,
+#           nrow = 2,
+#           labels = "AUTO",
+#           label.x = 0.3,
+#           common.legend = T,
+#           legend="bottom")
+
+#with patchwork
+(Species_Richness+Simpson_Diversity)/(Basal_Area+Stem_Density)/guide_area()+
+  plot_layout(guides = "collect",heights = c(15,15,1.8))+
+  plot_annotation(tag_levels = "A", theme(plot.tags = element_text(size = 12, face = "bold"),
+                                          plot.title = ""))
+
+ggsave(filename = here::here("Plots for the manuscript","Jitterplots all v3.jpeg"),height = 8,width = 9,units = "in",dpi = 300)
+
+```
+
+#### Comparisons by Forest Type and Size Class
+When broken down by size class some interesting patterns emerge.
+
+```{r Plot Species Richness,fig.cap="Species richness is significantly lower in swamps compared to TFF for both small and medium-sized trees, with the exception of the smallest size class in PFLF. In the largest size class, richness and diversity are lower in swamps, but I'm unable to assess the significance because of the small sample size. More diversity of large trees in SFF is interesting though. I have fewer TFF observations here because I used the big tree data from the bigtree plots, rather than Zone C. The pattern seems pretty clear, but we need more data to say for sure."}
+####Species Richness####
+SR_strat<-All_Rich %>% 
+  ggplot(aes(x=Type,y=richness,group=Type,colour =Type,shape = Type))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 2.2)+custom_colours+custom_shape+
+  get_theme()+
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())+
+  # geom_point()+
+  # stat_summary(fun.data = stat_box_data,
+  #              geom = "text",
+  #              hjust = 0.5,
+  #              vjust = 0.9)+
+  # ggtitle("Comparison of Species Richness")+
+  facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "free")+
+  labs(x="Diameter Size Class",y="Species Richness")+
+  stat_compare_means(comparisons = myComparisons,na.rm = T ,label = "p.signif", method = "t.test", exact = F)+ #not showing up for the big trees because of insufficient observations. also, not sure this is the right test.
+  # stat_compare_means(method = "t.test",label.x = 1.5,label.y=2.5)+ #conflicts with two layers.
+  # geom_label_repel(min.segment.length = 0,
+  #                  size=2,
+  #                  force_pull = .3,
+  #                  box.padding = .35,
+  #                  point.padding = 0.5,
+  #                  segment.color='grey50',
+  #                  # xlim = c(1,2),
+  #                  direction = "both",
+  #                  show.legend = F,
+  #                  max.overlaps = 8)
+  guides(color=guide_legend(nrow = 2,byrow=T))
+SR_strat
+```
+
+```{r Plot Simpsons Diversity, fig.cap="A similar pattern is true for Simpson's Diversity: swamps are consistently lower than TFF for all size classes, but the difference is most pronounced in the 80 cm and up class."}
+####Simpson####
+SI_strat<-All_Rich %>% 
+  ggplot(aes(x=Type,y=Simpson,group=Type,colour =Type,shape = Type))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 2.2)+custom_colours+custom_shape+
+  get_theme()+
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())+  facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "fixed")+
+  labs(x="Diameter Size Class",y="Simpson's Diversity")+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif", method = "t.test", exact = F)+#+ #not showing up for the big trees because of insufficient observations. also, not sure this is the right test.
+  # stat_compare_means(method = "t.test",label.x = 1.1,label.y=0.5)+
+  # geom_label_repel(min.segment.length = 0,
+  #                  force_pull = .3,
+  #                  size = 2,
+  #                  box.padding = .35,
+  #                  point.padding = 0.5,
+  #                  segment.color='grey50',
+  #                  # xlim = c(1,2),
+  #                  direction = "both",
+  #                  show.legend = F,
+  #                  max.overlaps = 8)
+  guides(color=guide_legend(nrow = 2,byrow=T))
+SI_strat
+```
+
+```{r Summarizing data to per hectare values at the plot level, eval=FALSE, include=FALSE}
+##OBSOLETE AS SOON AS IT WAS WRITTEN##
+# rbind(
+#Small trees from the 10x10 (1/100 ha) plot.
+PlotData_All %>% 
+  filter(Subplot==1 &DBH<10) %>% 
+  group_by(Plot2) %>% 
+  summarise(StemDen=n()*100,
+            BA.Hect=sum(BA)*100,
+            richness=n_distinct(Fullname),
+            Type=unique(Type2),
+            Class = "2.5-10 cm")
+,
+#10-80 cm trees from the 1/4 ha plots only.
+PlotData_All %>% 
+  filter(DBH>=10 & DBH<80 & is.na(Subplot)==F) %>% 
+  group_by(Plot2) %>% 
+  summarise(StemDen=n()*4,
+            BA.Hect=sum(BA)*4,
+            richness=n_distinct(Fullname),
+            Type=unique(Type2),
+            Class = "10-80 cm")
+,
+# Trees over 80 cm from SFF, regardless of whether they were in the 1/4 or 1 ha plots.
+PlotData_All %>% 
+  filter(DBH>80&Plot2=="SFF1"|DBH>80&Plot2=="SFF2"|DBH>80&Plot2=="SFF3"|DBH>80&Plot2=="SFF4") %>% 
+  group_by(Plot2) %>% 
+  summarise(StemDen=n(),
+            BA.Hect=sum(BA),
+            richness=n_distinct(Fullname),
+            Type=unique(Type2))
+,
+# Trees over 80 cm from TFF and PFTF, 
+PlotData_All %>% 
+  filter(DBH>80&Type2=="TFF"|DBH>80&Plot2=="SFF5"|DBH>80&Plot2=="SFF6") %>% 
+  group_by(Plot2) %>% 
+  summarise(StemDen=n()*4, #with a multiplier to scale them up to 1 ha
+            BA.Hect=sum(BA)*4,
+            richness=n_distinct(Fullname),
+            Type=unique(Type2),
+            Class = "80+ cm")
+)
+
+```
+
+<!-- There is no significant difference in stem density or basal area for any size class.-->
+
+```{r Stem Density, fig.cap="Stem density stratified by size class. PFTF has significantly more small and medium sized trees than SFF or TFF. This pattern is reversed in the largest size class."}
+####Stem Density####
+SD_strat<-All_Rich %>% 
+  ggplot(aes(x=Type,y=Stem_Den,group=Type,colour =Type,shape = Type))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 2.2)+custom_colours+custom_shape+
+  # geom_point()+
+  get_theme()+
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())+
+  facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "free")+
+  labs(x="Diameter Size Class",y=expression(Stem ~ Density ~(Stems~ ha^-1)))+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif", method = "t.test", exact = F)+#+ #not showing up for the big trees because of insufficient observations. also, not sure this is the right test.
+  #stat_compare_means(method = "t.test",label.x = 1.1,label.y=0.75)+
+  # geom_label_repel(min.segment.length = 0,
+  #                  size=2,
+  #                  force_pull = .3,
+  #                  box.padding = .35,
+  #                  point.padding = 0.5,
+  #                  segment.color='grey50',
+  #                  #xlim = c(1,2),
+  #                  direction = "both",
+  #                  show.legend = F,
+  #                  max.overlaps = 8)
+  guides(color=guide_legend(nrow = 2,byrow=T))
+SD_strat
+```
+
+```{r Basal Area,fig.cap="Again, PFLF has more stems in small and medium size classes than any other forest type, but these differences are rarely significant."}
+####Basal Area####
+BA_strat<-All_Rich %>% 
+  ggplot(aes(x=Type,y=BA_Hect,group=Type,colour =Type,shape = Type))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 2.2)+custom_colours+custom_shape+
+  get_theme()+
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),axis.title.x = element_blank())+  facet_wrap(~fct_relevel(`.id`,"2.5 - 10 cm DBH","10 - 80 cm DBH","80+ cm DBH"), scales = "free")+
+  labs(x="Diameter Size Class",y=expression(Basal ~ Area~ (m^2~ha^-1)))+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif", method = "t.test", exact = F)+#+ #not showing up for the big trees because of insufficient observations. also, not sure this is the right test.
+  # stat_compare_means(method = "t.test",label.x = 1.1,label.y=0.75)+
+  # geom_label_repel(min.segment.length = 0,
+  #                  size=2,
+  #                  force_pull = .3,
+  #                  box.padding = .35,
+  #                  point.padding = 0.5,
+  #                  segment.color='grey50',
+  #                  # xlim = c(1,2),
+  #                  direction = "both",
+  #                  show.legend = F,
+  #                  max.overlaps = 8)
+  guides(color=guide_legend(nrow = 2,byrow=T))
+BA_strat
+```
+
+```{r Facet the stratified plots, fig.height=9, fig.width=12}
+ggarrange(SR_strat,SI_strat,BA_strat,SD_strat,
+          ncol = 2,
+          nrow = 2,
+          labels = "AUTO",
+          label.x = 0.03,
+          common.legend = T,
+          legend="bottom")
+
+ggsave(filename = here::here("Plots for the manuscript","Jitterplots all v4.jpeg"),height = 9,width = 12,units = "in",dpi = 300)
+```
+
+Interestingly, SFF6, a permanently flooded plot, had the highest stem density and basal area of any plot. <!-- Carlo Evrard says that wetland forests have three times as many species in mature size classes than small pioneer stages, a higher ratio than Terre Ferme forest. Is he right? Are forested wetlands biased towards big trees/big species? Are there a greater proportion of species attaining large size classes in forested wetlands than in Terre Ferme forest? -->
+
+```{r Testing Evrard, eval=FALSE, include=FALSE}
+#Small trees less than 5 cm DBH
+PlotData_All %>% filter(DBH<5&Subplot==1) %>% group_by(Type2) %>% summarise(n_distinct(Fullname))
+#Small trees less than 10 cm DBH
+PlotData_All %>% filter(DBH<10&Subplot==1) %>% group_by(Type2) %>% summarise(n_distinct(Fullname))
+#Large trees greater than 5 cm DBH
+PlotData_All %>% filter(DBH>=5&Subplot==1) %>% group_by(Type2) %>% summarise(n_distinct(Fullname))
+#Large trees greater than 10 cm DBH
+PlotData_All %>% filter(DBH>=10&Subplot==1) %>% group_by(Type2) %>% summarise(n_distinct(Fullname))
+#Large treees in the 5-80 cm range
+PlotData_All %>% filter(DBH>=5&DBH<=80) %>% group_by(Type2) %>% summarise(n_distinct(Fullname))
+#Large trees in the 10-80 cm range
+PlotData_All %>% filter(DBH>=10&DBH<=80) %>% group_by(Type2) %>% summarise(n_distinct(Fullname))
+#Large trees above 80 cm
+PlotData_All %>% filter(DBH>80) %>% group_by(Type2) %>% summarise(n_distinct(Fullname))
+```
+
+<!-- Probably not. And after all of this I'm not sure I understand what Evrard was saying in the first place. -->
+
+### Canopy Height
+
+<!-- Canopy height in seasonally flooded forests is not significantly different from TFF, but height-diameter relationships are more or less similar. Results for SFF are perhaps skewed by a few very large individuals for which diameters were estimated rather than measured. -->
+
+```{r Comparison of Canopy Heights,fig.cap="Canopy height differs significantly among our four forest types. I can't run the test for PFTF, as when using an 80 cm DBH cutoff to ensure parity with the BigTree TFF dataset, only one tree comes through the filter."}
+####Setup for Comparisons####
+TreeHeights<-PlotData_All%>% 
+  dplyr::select(Plot,Type,Type2,Tag,Fullname,DBH,Height) %>% 
+  filter(is.na(Height)==F)
+# view(TreeHeights)
+TreeHeights$Plot<-paste("SFF",TreeHeights$Plot,sep = "")
+# names(Big_TF)<-c("Plot","Tag","Fullname","Height","DBH","BA")
+Big_TF<-add_column(Big_TF, Type="TFF",.after = "Plot",)
+Big_TF<-add_column(Big_TF, Type2="Terre Ferme Forest",.after = "Type",)
+
+TreeHeights<-rbind(TreeHeights,Big_TF[,1:7])
+# TreeHeights$Type<-c(rep("SFF",nrow(SFF_Plot_Data[is.na(SFF_Plot_Data$Height)==F,])),rep("TFF",nrow(Big_TF)))
+
+#normality
+# shapiro.test(TreeHeights$Height)
+# qqnorm(TreeHeights$Height)
+# qqline(TreeHeights$Height)
+
+#variance in height
+# anova(lm(TreeHeights$Height~TreeHeights$Type))
+
+#####Comparison of tree heights####
+#How valid is this comparison? We ended up measuring the 30 or so tallest trees in each SFF plot, so not a random sample. What was the methodology in those TFF plots?
+Height_BXP<-TreeHeights %>% 
+  filter(DBH>=80) %>% #Limiting comparisons to trees >80 cm to make things fair b/w SFF and TFF
+  # ggtitle("Comparison of Canopy Height")+
+  ggplot(aes(x=Type2,y=Height,group=Type2,colour =Type2,shape = Type2))+
+  # ggtitle("Comparison of Basal Area")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 2.5)+custom_colours+custom_shape+
+  get_theme()+
+  theme(axis.text.x = element_blank(),axis.line.x = element_line(linewidth = 0.5,colour = "grey10"),axis.ticks.x = element_blank(),legend.position = "none")+
+  labs(x="Forest Type",y= "Tree Height (m)")+
+  stat_compare_means(comparisons = myComparisons[c(1,2,3)], label = "p.signif", method = "t.test", exact = F)
+# stat_compare_means(method = "anova",label.x = 1.3, label.y = 18)
+# geom_label_repel(min.segment.length = 0,
+#                  force_pull = .3,
+#                  box.padding = .35,
+#                  point.padding = 0.5,
+#                  segment.color='grey50',
+#                  xlim = c(1,2),
+#                  direction = "both",
+#                  show.legend = F,
+#                  max.overlaps = 10)
+
+# ggarrange(
+#   TreeHeights %>% 
+#     filter(Type=="SFF"&DBH>=80) %>% 
+#     ggplot(aes(x=runif(nrow(.),min=1,max = 100),y=Height,colour=Species,fill=Species))+
+#     geom_jitter(width = 5),
+#   TreeHeights %>% 
+#     filter(Type=="TFF") %>% 
+#     ggplot(aes(x=runif(nrow(.),min=1,max = 100),y=Height,colour=Species,fill=Species))+
+#     geom_jitter(width = 5),
+#   nrow=2
+# 
+# )
+Height_BXP
+```
+
+```{r HDR,fig.cap="Height-diameter relationships for all four forest types. The three flooded forests have similar slopes but different maxima. The slope for TFF is considerably flatter, probably because this datset did not include any small trees. Since I'm going to lump all of these heights together into one HDR model, I'm not terribly worried about this.",fig.height=8,fig.width=14}
+#####Height vs. Diameter Relationships####
+library(emmeans)
+# Compare variance in H-D relationship
+HD_Interaction<-lm(DBH~Height*Type2,data=TreeHeights)
+# anova(HD_Interaction)
+#obtain slopes
+# HD_Interaction$coefficients
+HD_lst<-emtrends(HD_Interaction,"Type2",var="Height")
+# HD_lst
+#compare slopes
+# pairs(HD_lst)
+
+HDR_reg<-TreeHeights %>% 
+  group_by(Type2) %>% 
+  # dplyr::filter(DBH>80) %>%
+  #dplyr::filter(Species=="Ceiba pentandra"& Height != 0|Species=="Guibourtia demeuseii" & Height != 0) %>% 
+  ggplot(aes(x=DBH,y=Height,col=Type2,shape = Type2))+custom_colours+custom_shape+guides(color=guide_legend(nrow = 2,byrow=T))+
+  # ggtitle("Comparison of height-diameter relationships")+
+  get_theme()+
+  labs(x="DBH (cm)",y="Tree Height (m)")+
+  geom_point(cex=2.2,show.legend = T)+
+  # guides(shape="none",fill="none")+
+  geom_smooth(method = 'lm',show.legend = F,)
+
+
+# HDR_reg
+
+# ggarrange(Height_BXP,HDR_reg,nrow = 1,common.legend = T,labels = "AUTO",legend="bottom")
+(Height_BXP|HDR_reg)/guide_area()+plot_layout(guides = "collect",widths = c(2,1),heights = unit(c(15, 1), c('cm','cm')))+
+  plot_annotation(tag_levels = "A", theme(plot.tags = element_text(size = 14, face = "bold"),
+                                          plot.title = ""))
+
+ggsave(filename = here::here("Plots for the manuscript","Height comparisons Jitter HDR v3.jpeg"),height = 8,width = 14,units = "in",dpi = 300)
+```
+
+### Biomass
+
+```{r Calculate Biomass, include=FALSE}
+####Aboveground Biomass####
+library(BIOMASS)
+
+#Correct taxonomy
+createCache(getwd())
+# Taxo_Dens<-correctTaxo(genus=PlotData_All$genus,species = PlotData_All$Species, useCache=T,verbose = T) # This bit works sometimes, and breaks others. I've saved it as a .csv file which I read back in as needed.
+# write.csv(Taxo_Dens,"Taxo_Dens.csv",row.names = F)
+Taxo_Dens<-read.csv("Taxo_Dens.csv")
+PlotData_All$genusCorr<-Taxo_Dens$genusCorrected
+PlotData_All$speciesCorr<-Taxo_Dens$speciesCorrected
+
+#retrieve families/orders
+APG<-getTaxonomy(PlotData_All$genusCorr,findOrder = T)
+PlotData_All$familyAPG<-APG$family
+PlotData_All$orderAPG<-APG$order
+
+#Fix families/orders for species without good dets.
+PlotData_All$familyAPG[grep("Sapotaceae",PlotData_All$Fullname)]<-"Sapotaceae"
+PlotData_All$orderAPG[grep("Sapotaceae",PlotData_All$Fullname)]<-"Ericales"
+
+PlotData_All$familyAPG[grep("Rubiaceae",PlotData_All$Fullname)]<-"Rubiaceae"
+PlotData_All$familyAPG[grep("Rubiaceae",PlotData_All$Fullname)]<-"Gentianales"
+
+PlotData_All$familyAPG[grep("Anacardiaceae",PlotData_All$Fullname)]<-"Anacardiaceae"
+PlotData_All$familyAPG[grep("Anacardiaceae",PlotData_All$Fullname)]<-"Sapindales"
+
+PlotData_All$familyAPG[grep("Burseraceae",PlotData_All$Fullname)]<-"Burseraceae"
+PlotData_All$familyAPG[grep("Burseraceae",PlotData_All$Fullname)]<-"Sapindales"
+
+PlotData_All$familyAPG[grep("Euphorbiaceae",PlotData_All$Fullname)]<-"Euphorbiaceae"
+PlotData_All$familyAPG[grep("Euphorbiaceae",PlotData_All$Fullname)]<-"Malphigiales"
+
+PlotData_All$familyAPG[grep("Meliaceae",PlotData_All$Fullname)]<-"Meliaceae"
+PlotData_All$familyAPG[grep("Meliaceae",PlotData_All$Fullname)]<-"Sapindales"
+##Retrieve wood density
+dataWD<-getWoodDensity(genus = PlotData_All$genusCorr,
+                       species = PlotData_All$speciesCorr,
+                       family = PlotData_All$familyAPG,
+                       stand = PlotData_All$Plot)
+# Number of wood density values at species level
+# sum(dataWD$levelWD == "species")
+
+##Build H-D Model using all trees for which heights are available, regardless of the methodology, plot size, species, etc...
+# I don't think that matters at this stage; we just want as many samples as possible.
+HDM<-modelHD(
+  D=TreeHeights$DBH,
+  H=TreeHeights$Height,
+  useWeight = F,
+  # method = "weibull", #Weibull has the lowest RSE and bias.
+  # plot = TreeHeights$Type, #The lack of small tree heights in TFF makes specific models per forest type impossible.
+  drawGraph = T
+)
+# HDM$model
+
+#Apply model to plot data to estimate tree heights
+PlotData_All$ModeledHeight<-retrieveH(D=PlotData_All$DBH,
+                                      model = HDM)[[1]]
+
+#Compare the difference between real and modeled heights
+# PlotData_All %>%
+#   filter(Height!="") %>%
+#   summarise(MeanDiff=mean(ModeledHeight-Height))
+
+#Plot the error in estimated tree heights
+#######
+
+##Estimate AGB
+#Incorporate density data
+PlotData_All$WD<-dataWD$meanWD
+PlotData_All$levelWD<-dataWD$levelWD
+PlotData_All$levelWD[grep("Family|Genus|Species",PlotData_All$levelWD,invert = T,ignore.case = T)]<-"Stand Average"
+PlotData_All$levelWD<-as.factor(PlotData_All$levelWD)
+#Propagate AGB Error
+PlotData_All$sdWD<-dataWD$sdWD
+
+#Remove small trees in 1/10 ha plots and large trees from the 1/ha superplot from PlotData_All to make fair comparisons between TFF and SFF
+PlotData_Sub<-PlotData_All %>% 
+  filter(DBH>=10,!is.na(Subplot))#need to filter on the trees outside the 1/4 ha.
+
+#Mix measured and estimated tree heights so that real measurements are not replaced by modelled estimates.
+#Compute AGB (Mg) per tree
+AGBtree<-computeAGB(
+  D=PlotData_Sub$DBH,
+  WD=PlotData_Sub$WD,
+  H=ifelse(is.na(PlotData_Sub$Height),PlotData_Sub$ModeledHeight,PlotData_Sub$Height)
+)
+
+# #Compute AGB (Mg) per plot (need to be divided by plot area to get Mg/ha)
+# AGBplot<-summaryByPlot(AGBtree,PlotData_Sub$Plot2,drawPlot = T)
+# AGBplot$`Mg/ha`<-AGBplot$AGB*4
+# AGBplot
+
+#Propagate error for all tree at once using the local HD model constructed above (HDM), i.e. non-independent allometric errors will be assigned to all trees at each iteration, independently of plots.
+resultMC <- AGBmonteCarlo(D = PlotData_Sub$DBH, WD = PlotData_Sub$WD,plot = PlotData_Sub$Type, errWD = PlotData_Sub$sdWD, HDmodel = HDM, Dpropag = "chave2004")
+Res <- summaryByPlot(resultMC$AGB_simu, PlotData_Sub$Plot2,drawPlot = F)
+Res$Mg.ha<-Res$AGB*4
+Res$Type<-substr(Res$plot,1,3)
+Res$Type[Res$plot=="SFF5"]<-"PFLF"
+Res$Type[Res$plot=="SFF6"]<-"PFTF"
+Res$Type[Res$plot=="SFF7"]<-"PFLF"
+Res$Type[Res$plot=="SFF8"]<-"PFTF"
+Res$Type[Res$plot=="SFF9"]<-"PFLF"
+Res$Type2<-plyr::mapvalues(Res$Type,c("SFF","PFLF","PFTF","TFF"),c("Seasonally Flooded Forest","Permanently Flooded Low Forest","Permanently Flooded Tall Forest","Terre Ferme Forest"))
+Res <- Res[order(Res$AGB), ]
+
+# #Compute AGB (Mg) per plot
+# AGBplot<-summaryByPlot(resultMC,PlotData_Sub$Plot2,drawPlot = T)
+# # 
+# AGBplot
+Res %>% group_by(Type2) %>% summarise(mean2.5 = mean(Cred_2.5*4),
+                                      mean97.5 = mean(Cred_97.5*4))
+```
+
+Mean AGB values in both SFF (`r round(Res %>% filter(Type=="SFF") %>% summarise(m=mean(Mg.ha)),2)` Mg ha^-1^) and PFTF (`r round(Res %>% filter(Type=="PFTF") %>% summarise(m=mean(Mg.ha)),2)` Mg ha^-1^) were similar to that of TFF (`r round(Res %>% filter(Type=="TFF") %>% summarise(m=mean(Mg.ha)),2)`Mg ha^-1^) for most plots. These values are in line with those reported by other researchers from similar forest types in central Africa. Djuikouo et al. (2010) estimated mean AGB of SFF and TFF in Cameroon as 401.7 and 383.1 Mg ha^-1^ respectively. Day et al. (2014) estimated biomass for mixed-species Terre Ferme forest in central Africa using a similar methodology, and derived values ranging from 102.25 to 619.54 Mg ha^-1^, with a mean of 350.25 Mg ha^-1^. Biomass in permanently flooded thicket was lower, at just `r round(Res %>% filter(Type=="PFLF") %>% summarise(m=mean(Mg.ha)),2)`Mg ha^-1^
+
+```{r Plot Biomass,fig.cap= "Estimated abovegroud biomass for permanently flooded, seasonally flooded, and Terre Ferme forests. The red horizontal line represents the mean value for all plots. Black vertical lines indicate the 95% confidence interval of the estimate." ,echo=FALSE}
+####Plot AGB####
+# plot(Res$AGB, pch = 20, xlab = "Plots", ylab = "AGB (Mg/ha)", ylim = c(0, max(Res$Cred_97.5)), las = 1, cex.lab = 1.3)
+# segments(seq(nrow(Res)), Res$Cred_2.5, seq(nrow(Res)), Res$Cred_97.5, col = "red")
+yformat<-function(){
+  function(x)x*4
+}
+# ggplot(Res)+
+#   geom_point(aes(x=plot,y=AGB,shape = Type, colour = Type),size=2)+
+#   geom_linerange(aes(x=plot, ymin = Cred_2.5, ymax = Cred_97.5),show.legend = F)+
+#   scale_y_continuous(labels = yformat())
+
+Res %>% 
+  ggplot(aes(x=reorder(plot,AGB),y=AGB)) + #reordering the x axis. 
+  geom_linerange(aes(x=plot, ymin = Cred_2.5, ymax = Cred_97.5),weight=2,show.legend = F)+
+  geom_point(aes(shape = Type2, colour = Type2),size=3)+custom_colours+custom_shape+ #add custom point shapes.
+  geom_hline(yintercept = mean(Res$AGB),color = "red")+
+  scale_y_continuous(labels = yformat(),name = "AGB (Mg/ha)")+
+  scale_x_discrete(name = "Plot")+
+  theme_bw()+
+  ggtitle("Estimated AGB per plot.")+
+  theme(axis.text.x = element_text(angle=90,vjust=0.5,size = 10))
+#Why does SFF have AGB so much higher than TFF? It must be an error, but where is it coming from?
+#Because I was accidentally including the extra trees from the 1ha plot.
+```
+
+Plot SFF5 had exceptionally low biomass, just `r round(Res$AGB[Res$plot=="SFF5"]*4,1)` Mg ha^-1^, but it also had the lowest stem density and basal area, and the second lowest mean wood density (`r round(PlotData_All %>% filter(Plot2=="SFF5") %>% summarise(mean(WD)),3)` kg m^3^). These measures of wood density are only estimates, as when data is unavailable for a species the BIOMASS package takes the mean density for the lowest taxonomic level for which data is available. However, the error that this introduces is the same for all species/plots so hopefully it's fine.
+
+```{r Biomass aggregated by forest type, fig.cap="There is no significant difference in aboveground biomass between the four forest types, even taking into account the exceptionally low biomass plot SFF5. The difference between PFLF and SFF is almost, but not quite significant. I'm not too worried about statistical significance here; I'm happy to talk about patterns and general trends."}
+####Compare Biomass####
+Res %>% 
+  ggplot(aes(x=Type2,y=AGB,group=Type2,colour = Type2,shape = Type2))+
+  # ggtitle("Comparison of AGB")+
+  geom_boxplot(outlier.color = NA,show.legend = F,aes(color = "black"))+
+  geom_jitter(width = 0.1,cex = 3)+custom_colours+custom_shape+
+  # geom_point()+
+  # facet_wrap(~`.id`,scales = "fixed")+
+  scale_y_continuous(labels = yformat(),name = "AGB (Mg/ha)")+
+  scale_x_discrete(name = "Forest Type")+
+  get_theme()+
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank())+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif", method = "t.test", exact = F)+
+  guides(color=guide_legend(nrow = 2,byrow=T))
+# stat_compare_means(method = "t.test",label.x = 1.1,label.y=0.75)+
+# geom_label_repel(min.segment.length = 0,
+#                  size=2,
+#                  force_pull = .3,
+#                  box.padding = .35,
+#                  point.padding = 0.5,
+#                  segment.color='grey50',
+#                  # xlim = c(1,2),
+#                  direction = "both",
+#                  show.legend = F,
+#                  max.overlaps = 8)
+# ggtitle("Comparison of Basal Area")+
+
+ggsave(filename = here::here("Plots for the manuscript","AGB comparison v3.jpeg"),height = 6,width = 9,units = "in")
+```
+
+#### Wood Density
+
+Besides stem density and basal area, what's driving these differences in biomass? Is there a difference in wood density between different forest types?
+
+```{r Comparisons of wood density,fig.cap="Not really. There's no significant difference in mean WD between forest types when aggregated at the species level (i.e. each species is counted only once for each forest type in which it ocurs). At the risk of overinterpreting things, the pattern here of high WD in SFF seems to run counter to what has been described from the Amazon. There, the blackwater igapó has higher WD, and whitewater varzea has lower WD. levelWD is the taxonomic level for which wood density data is available. When data is unavailable for a species, the BIOMASS package takes the mean WD value for the lowest taxonomic level for which data is available. If no data is available at the family level it takes the average for the stand/plot. This feels dangerously close to doing functional trait research."}
+####WD ANOVA####
+PlotData_All %>%
+  group_by(Type2) %>%
+  distinct(Fullname) %>% 
+  dplyr::left_join(PlotData_All[,c("Fullname","WD","levelWD")],multiple = "first")%>% 
+  ggplot(aes(x=Type2,y=WD,group=Type2,fill=Type2))+
+  # ggtitle("Comparison of Wood Density")+
+  geom_boxplot()+custom_fill+
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank())+
+  # geom_point()+
+  # stat_summary(fun = mean, geom="point",colour="darkred", size=3,show.legend = F) +
+  # stat_summary(fun = mean, geom="text", vjust=10,aes(label = paste("Mean:",round(after_stat(y),digits = 3))))+
+  labs(x="Forest Type",y=expression(Wood ~ Density ~(g~ m^3)))+
+  theme_bw()+
+  stat_compare_means(comparisons = myComparisons, label = "p.signif", method = "t.test", exact = F)
+# stat_compare_means(method = "ANOVA",label.x = 2,label.y=0.1)
+```
+
+SFF has the highest mean WD, followed by PFLF, then TFF, and then PFTF, but the differences are subtle. This sort of bears out my crude method of estimating wood density based on how difficult it is to drive a nail into the tree. High WD in SFF seems to be driven by Chrysobalanaceae (*Maranthes*) and Sapotaceae (*Manilkara, Mimusops*).
+
+```{r Distributions of wood density,fig.cap="However, when taking into account the number of stems of each species, some differences emerge. This ridge plot shows the distribution of wood density values for stems (not species), so more stems of a given density produce a bigger spike. The vertical black bars are the mean values for all stems for each forest type. I haven't fully delved into which species are driving these distributions, but a few things stand out. The big spike for PFLF at 0.77 or so is caused by Lasiodiscus, and the big spike in SFF at 0.65 is caused by Diospyros iturensis and a few other things. The bimodal distribution of PFLF is quite striking. I suppose what that's saying is that most stems there are pretty low density, except for Lasiodiscus."}
+library(ggridges)
+ggplot(PlotData_All, aes(x = WD, y = Type2,fill = Type2)) +custom_fill+ 
+  geom_density_ridges(quantile_lines=TRUE,
+                      quantile_fun=function(x,...)mean(x),show.legend = F)+
+  theme_bw()
+```
+
+<!-- ### Phylogenetics -->
+
+```{r Test for Phylogenetic Signal, eval=FALSE, fig.height=24, fig.width=36, include=FALSE}
+#After Aldana et al. 2017.
+library(V.PhyloMaker2,lib.loc = my_directory)
+library(ggtree,lib.loc = my_directory)
+library(treeio,lib.loc = my_directory)
+library(picante)
+library(ggimage)
+library(phytools)
+library(PhyloMeasures,lib.loc = my_directory)
+library(PCPS,lib.loc = my_directory)
+##########################
+#Test for sampling bias between forest types.
+#T-test
+PlotData_All$Type3<-plyr::mapvalues(PlotData_All$Type2,c("PFTF", "PFLF", "SFF", "TFF"),c("PFF",'PFF','SFF','TFF'))
+BinaryDensity<-PlotData_All %>% 
+  filter(DBH>=10&is.na(Subplot)==F) %>% #It's important to remove the big trees from the 1 ha superplot!
+  group_by(Plot2) %>% 
+  summarise(Density=n(),#Just assessed for the plot, not per hectare
+            BA=sum(BA), #Just assessed for the plot, not per hectare
+            richness=n_distinct(Species),
+            Type=unique(Type3))
+#N_indiv was calculated earlier, in chunk 5 (NMDS)
+#Calculate Simpson Diversity
+# CountMatrix<-pivot_wider(N_indiv,id_cols = Plot2,names_from = Species,values_from = n)
+# CountMatrix[is.na(CountMatrix)]<-0
+# Simpson<-diversityresult(CountMatrix[,2:ncol(CountMatrix)],index = "Simpson",method = "each site", sortit=F, digits=5)
+BinaryDensity$Simpson<-Simpson$Simpson
+rownames(BinaryDensity)<-BinaryDensity$Plot2  
+BinaryDensity %>% 
+  ggplot(aes(x=Type3,y=Density,fill=Type3,label=Plot2))+
+  ggtitle("Comparison of Stem Density")+
+  geom_boxplot()+custom_fill+
+  geom_point()+
+  # facet_wrap(~`.id`,scales = "free")+
+  labs(x="Forest Type",y=expression(Stem ~ Density ~(Stems~ ha^-0.25)))+
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank())+
+  stat_compare_means(comparisons = myComparisons, label = "p.format", method = "t.test", exact = F)#+ #not showing up for the big trees because of insufficient observations. also, not sure this is the right test.
+# stat_compare_means(method = "t.test",label.x = 1.5,label.y=40)+
+# geom_label_repel(min.segment.length = 0,
+#                  size=2,
+#                  force_pull = .3,
+#                  box.padding = .35,
+#                  point.padding = 0.5,
+#                  segment.color='grey50',
+#                  #xlim = c(1,2),
+#                  direction = "both",
+#                  show.legend = F,
+#                  max.overlaps = 8)
+#There is no significant difference in stem densities between forest types, but it's a near thing.
+
+#Rarefaction to the level of the most depauperate plot.
+RareMatrix<-rrarefy(CountMatrix, sample = min(BinaryDensity$Density))
+colnames(RareMatrix)<-ifelse(
+  is.na(
+    word(colnames(RareMatrix),2L))==F,
+  paste(word(colnames(RareMatrix),1L),word(colnames(RareMatrix),2L),sep = "_"),
+  paste(colnames(RareMatrix),"sp.",sep = "_"))
+rownames(RareMatrix)<-CountMatrix$Plot2
+
+colnames(CountMatrix)<-ifelse(
+  is.na(
+    word(colnames(CountMatrix),2L))==F,
+  paste(word(colnames(CountMatrix),1L),word(colnames(CountMatrix),2L),sep = "_"),
+  paste(colnames(CountMatrix),"sp.",sep = "_"))
+# rownames(CountMatrix)<-CountMatrix$Plot2
+
+#####Extract sampled species from the phylogeny.####
+#Generate properly formatted species list
+Phylo_Names<-PlotData_All %>% distinct(Fullname,.keep_all = T) %>% 
+  select(speciesCorr,genusCorr,familyAPG)#New df to make V.PhyloMaker2 happy
+names(Phylo_Names)<-c('species','genus','family')#Column names
+Phylo_Names$species<-ifelse(is.na(Phylo_Names$species),paste(Phylo_Names$genus, 'sp.',sep = "_"),paste(Phylo_Names$genus,Phylo_Names$species,sep = "_"))
+Phylo_Names$species.relative<-NA
+Phylo_Names$genus.relative<-NA
+
+#Import the tree
+# JTree<-ape::read.nexus("C:/Users/s2605933/OneDrive - University of Edinburgh/Congo FF Data and Analyses/Congo FF/Herbarium Data/oo_330891.tre")
+# APGtree<-ape::read.tree("C:/Users/s2605933/OneDrive - University of Edinburgh/Congo FF Data and Analyses/Congo FF/R20120829.new")
+# #In order to do anything useful with either imported tree, I need to construct the nodes.
+# nodes.info.2<-build.nodes.2(JTree,Phylo_Names[,1:3])
+# nodes.info.2
+#Construct tree for sampled species.
+tree_Sangha <- phylo.maker(sp.list=Phylo_Names, tree= GBOTB.extended.TPL, nodes=nodes.info.1.TPL, scenarios="S3")
+#Using this tree may not give the best performance, but I'm running with it for now for testing purposes.
+#It's actually better than Janssen's, interestingly.  GBOTB only drops 22 species total (including bad names), where Janssen's drops 42.
+#Maybe there's another, better one?
+treeplot<- ggtree(tree_Sangha$scenario.3,size=1.1,color="grey50")+ #Draw a Cladogram
+  # coord_cartesian(xlim = c(0,120))+ #Make sure it fits on the page
+  geom_tippoint()+ #Add tip points, later to become pie charts
+  geom_tiplab(hjust = -.2)
+# geom_text(aes(label=node),hjust=-.3) #Add node labels
+treeplot
+
+#Net Relatedness Index (NRI)
+tree_Sangha_sub<-match.phylo.comm(tree_Sangha$scenario.3,RareMatrix)$phy
+ggtree(tree_Sangha_sub,size=1.1,color="grey50")+ #Draw a Cladogram
+  coord_cartesian(xlim = c(0,220))+ #Make sure it fits on the page
+  geom_tippoint()+ #Add tip points, later to become pie charts
+  geom_tiplab(hjust = -.2)
+# geom_text(aes(label=node),hjust=-.3) #Add node labels
+RareMatrix_sub<-match.phylo.comm(tree_Sangha$scenario.3,RareMatrix)$comm
+CountMatrix_sub<-match.phylo.comm(tree_Sangha$scenario.3,CountMatrix)$comm
+
+AbundWeights<-colSums(CountMatrix_sub)
+##Calculate correlation between rarefied NRI values and original NRI values.
+
+##Compute MPD (Mean Phylogenetic Distance)
+MPD<-PhyloMeasures::mpd.query(tree_Sangha_sub,CountMatrix_sub,null.model = "sequential",abundance.weights = AbundWeights,reps = 1000, standardize = FALSE)
+names(MPD)<-rownames(CountMatrix_sub)
+MPD
+
+##Compute p values
+MPD.pv<-PhyloMeasures::mpd.pvalues(tree_Sangha_sub,CountMatrix_sub,null.model = "sequential",abundance.weights = AbundWeights,reps = 1000)
+names(MPD.pv)<-rownames(CountMatrix_sub)
+MPD.pv
+
+##Compute NRI: Quantifies overall clustering of taxa on a tree. Increases with clustering, decreases with dispersion.
+NRI<-PhyloMeasures::mpd.query(tree_Sangha_sub,CountMatrix_sub,null.model = "sequential",abundance.weights = AbundWeights,reps = 1000, standardize = TRUE)
+names(NRI)<-rownames(CountMatrix_sub)
+NRI
+
+##Compute NTI (Nearest Taxon Index): Quantifies extent of terminal clustering independent of deep level clustering. Increases with clustering, decreases with dispersion.
+NTI<-PhyloMeasures::mntd.query(tree_Sangha_sub,CountMatrix_sub,null.model = "sequential",abundance.weights = AbundWeights,reps = 1000, standardize = TRUE)
+names(NTI)<-rownames(CountMatrix_sub)
+NTI
+
+PD.Measures<-data.frame(Plot = BinaryDensity$Plot2,
+                        Type = BinaryDensity$Type,
+                        MPD = MPD,
+                        MPD.pv = MPD.pv,
+                        NRI = NRI,
+                        NTI = NTI)
+
+
+#Compare NRI between forest types
+PD.Measures %>% 
+  ggplot(aes(x=Type,y=NRI,fill=Type,label=Plot))+
+  ggtitle("Comparison of NRI Values")+
+  geom_boxplot()+custom_fill+
+  geom_point()+
+  # facet_wrap(~`.id`,scales = "free")+
+  labs(x="Forest Type",y= "Net relatedness index")+
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank())+
+  stat_compare_means(comparisons = myComparisons, label = "p.format", method = "t.test", exact = F)#+ 
+# stat_compare_means(method = "anova",label.x = 1.5,label.y=-2.5)+
+# geom_label_repel(min.segment.length = 0,
+#                  size=2,
+#                  force_pull = .3,
+#                  box.padding = .35,
+#                  point.padding = 0.5,
+#                  segment.color='grey50',
+#                  #xlim = c(1,2),
+#                  direction = "both",
+#                  show.legend = F,
+#                  max.overlaps = 8)
+
+#Principal Components of Phylogenetic Structure (PCPS)
+DistPhylo<-ape::cophenetic.phylo(tree_Sangha_sub)
+PhyloComp<-pcps(CountMatrix_sub,
+                DistPhylo,
+                method = "hellinger")
+summary(PhyloComp)
+plot(PhyloComp,display = "text")
+#Compare PCPS between forest types
+#Correlate NRI with PCPS axes.
+
+
+```
+
+### Lianas
+
+Liana stem densities are higher in African tropical forests than in the rest of the tropics, African seasonally flooded forests especially so (Gentry 1991). These boxplots show the difference in liana abundance between our forested wetland plots and four TFF plots for which liana surveys were conducted. Liana density is higher in all flooded forest types, but not significantly so. This may be a sampling size artefact. If I lump them all together and run the test between flooded and non-flooded, the difference is significant.
+
+```{r Liana Comparisons}
+####read in data from excel####
+SF_Lianas<-read_excel("C:/Users/s2605933/OneDrive - Royal Botanic Garden Edinburgh/Galen shared with David/SFF Plot Data.xlsx",sheet = "Liana Surveys")
+
+SF_Lianas<-SF_Lianas[,1:3]
+
+SF_Lianas<-SF_Lianas[complete.cases(SF_Lianas),] %>% 
+  dplyr::group_by(Plot) %>% 
+  summarise(n=sum(`Count of Lianas`))
+
+
+TF_Lianas<-read_excel("C:/Users/s2605933/OneDrive - University of Edinburgh/Congo FF Data and Analyses/Lianas zone C_ 4 plots 2 censuses_25 mm minimum.xlsx")
+
+TF_Lianas<-TF_Lianas %>% 
+  filter(`Diameter (cm)`>=2.5) %>% 
+  group_by(`Plot #`) %>% 
+  summarise(n=n())
+names(TF_Lianas)<-names(SF_Lianas)
+
+Lianas<-rbind(SF_Lianas,TF_Lianas,deparse.level = 1)
+Lianas$Type<-All_Rich$Type[c(1:5,7:13)]
+Lianas$Type2<-ifelse(Lianas$Type=="TFF","TFF","SFF")
+####Abundance######
+# gghistogram(Lianas,"n", bins = 8,fill = "cornflowerblue")
+# shapiro.test(Lianas$n)
+# qqnorm(Lianas$n)
+#By Forest Type
+Liana_box<-ggboxplot(Lianas,x="Type",y="n",fill = "Type")+ custom_fill+
+  geom_point()+
+  geom_dotplot(binaxis = 'y',
+               stackdir = 'center',
+               binwidth = 1,
+               dotsize = 2)+
+  labs(x="Forest Type",y="Liana Stems >2.5 cm in 1/10 ha")
+Liana_box+  stat_compare_means(comparisons = myComparisons[c(1,2,3)], label = "p.format", method = "t.test", exact = F)
+
+#Terre Ferme vs. flooded
+Liana_box_Lumped<-ggboxplot(Lianas,x="Type2",y="n",fill = "Type2")+ custom_fill+
+  geom_point()+
+  geom_dotplot(binaxis = 'y',
+               stackdir = 'center',
+               binwidth = 1,
+               dotsize = 2)+
+  labs(x="Forest Type",y="Liana Stems >2.5 cm in 1/10 ha")
+Liana_box_Lumped+  stat_compare_means(comparisons = myComparisons[1], label = "p.format", method = "t.test", exact = F)
+```
+
+Gentry (1991) reports something similar from a nearby site in Cameroon. Gentry (1991) and others (Schnitzer et al. 2011, Chen et al. 2015, Cai et al. 2009) have proposed proposed a relationship between highly seasonal water availability (precipitation and/or flooding) and liana abundance. Possible physiological reasons why lianas have advantages under these conditions: ability to access deep groundwater (Chen et al. 2015), greater resource allocation towards growth and leaf area (Sánchez-Azofeifa et al. 2009), more efficient metabolism/water use than trees (Cai et al. 2009). SFF seem to combine all of these elements: highly seasonal water availability, disturbance from flooding & tree falls, and large mammal activity.
+
+Lianas are associated with disturbance (Gentry 1991). Large mammals cause disturbance, which has been implicated as a cause of differences in forest structure between Africa and Amazonia. More large mammals -\> more lianas? This seems tenuous.
+
+On further reflection, I think I've spent far too much time thinking about lianas, when I don't really have plans for how to integrate them into the rest of the project. I'm going to try to suppress future thoughts about them.
+
+<!-- ### The Bigger Picture -->
+
+<!-- How much seasonally flooded forest is there and what does the flooding regime look like? -->
+
+<!-- I've made a preliminary stab at the first question. This is a random forest classification (Briemann et al. 2001) implemented in Google Earth Engine. Predictor variables are 11 Sentinel-2 MSI spectral bands, HH polarized ALOS-PALSAR L-Band radar data, the height above nearest drainage index (HAND, Nobre et al. 2011), and elevation. Overall accuracy for the nine classes is 85.4%. -->
+
+<!-- ![](%22C:\Users\s2605933\OneDrive%20-%20University%20of%20Edinburgh\Canopy%20Segmentation\Sangha_NNP\Classification%201%20Layout.jpg%22) -->
+
+<!-- I don't think it looks too bad, all things considered. -->
+
+<!-- Below is an imperfectly formatted confusion matrix, and a table summarizing the areas of each class. Performance is pretty good, and the errors are sensible. Gilbertiodendron is performing the worst, and most of it's confusion is with mixed species Terre Ferme forest, which agrees with what Ellen was seeing. The ability to distinguish between the two types of blackwater forest (shrub and swamp) is encouraging. There's still plenty of room to refine this further, though. -->
+
+<!-- ```{r Error matrix and class areas} -->
+
+<!-- ErrorMatrix<- data.frame(Urban = c(74,1,1,1,2,2,0,2,1), -->
+
+<!--                          Water = c(0,191,0,0,0,0,0,0,0), -->
+
+<!--                          Blackwater.Shrub.Forest = c(0,0,224,2,6,6,1,11,1), -->
+
+<!--                          Blackwater.Swamp.Forest = c(0,0,1,117,2,12,9,4,0), -->
+
+<!--                          Gilbertiodendron.Forest = c(3,0,0,0,230,0,8,27,0), -->
+
+<!--                          Raphia.Swamp = c(4,0,12,7,2,215,16,3,0), -->
+
+<!--                          Seasonally.Flooded.Forest = c(3,0,3,14,3,16,198,3,0), -->
+
+<!--                          Terra.Firme.Forest = c(0,0,4,0,45,2,11,211,0), -->
+
+<!--                          Grass.Herbaceous.Vegetation = c(0,0,5,1,0,1,0,0,55) -->
+
+<!--                          ) -->
+
+<!-- rownames(ErrorMatrix)<-names(ErrorMatrix) -->
+
+<!-- ErrorMatrixPct<-apply(ErrorMatrix, 1, function(x)(x/(sum(x))*100)) -->
+
+<!-- ClassAreas<- t(data.frame(Urban = 100.69, -->
+
+<!--                          Water = 149.98, -->
+
+<!--                          Blackwater.Shrub.Forest = 814.19, -->
+
+<!--                          Blackwater.Swamp.Forest = 576.36, -->
+
+<!--                          Gilbertiodendron.Forest = 3398.64, -->
+
+<!--                          Raphia.Swamp = 956.86, -->
+
+<!--                          Seasonally.Flooded.Forest = 2759.82, -->
+
+<!--                          Terra.Firme.Forest = 10912.53, -->
+
+<!--                          Grass.Herbaceous.Vegetation = 44.59)) -->
+
+<!-- ClassAreas<-rownames_to_column(as.data.frame(ClassAreas)) -->
+
+<!-- ClassAreas$PCT<-(ClassAreas$V1/sum(ClassAreas$V1))*100 -->
+
+<!-- kable(ErrorMatrixPct,  -->
+
+<!--    caption = "Error Matrix for the RandomForest Classification. Values are user's error in percentages. Values may not add up to 100% due to rounding.", -->
+
+<!--    col.names = c("Urban","Water","Blackwater<br>Shrub<br>Forest","Blackwater<br>Swamp<br>Forest", -->
+
+<!--                  "Gilbertiodendron<br>Forest","Raphia<br>Swamp","Seasonally<br>Flooded<br>Forest", -->
+
+<!--                  "Terra<br>Firme<br>Forest","Grass<br>Herbaceous<br>Vegetation"), -->
+
+<!--    escape = F, -->
+
+<!--    format = 'html', -->
+
+<!--    digits = 2) %>%  -->
+
+<!--   column_spec(1:9,width = 200) -->
+
+<!-- kable(ClassAreas, -->
+
+<!--       caption = "Area of each class in the classified image", -->
+
+<!--       digits = 1, -->
+
+<!--       col.names = c("Landcover Class","Area  (km ^2^)", "Percent of Total") ) -->
+
+<!-- ``` -->
+
+<!-- I have no real comment on the areas of each class, other than that I'm surprised that Blackwater Shrub Forest is as abundant as it is. -->
+
+<!-- The good: -->
+
+<!-- -   The areas around Bomassa, Kabo, and Mbeli Bai look the best to my eye. These are the areas where I have the most confidence in interpreting the high-resolution imagery and drawing training ROIs. -->
+
+<!-- -   Gilbertiodendron patterns generally align with what Ellen mapped, which is good. -->
+
+<!-- -   The transitions between swamp forest and shrub swamp fall where I'd expect them to, mostly. -->
+
+<!-- -   Raphia occurring in little pockets behind seasonally flooded forest along the Sangha River feels right. -->
+
+<!-- -   The gradual increase in Raphia dominance in the southern reaches of the Ndoki river aligns with my observations from the road and the plane. -->
+
+<!-- The less good: -->
+
+<!-- -   Further south (below Ouesso) things start to get a bit more suspect. I haven't seen most of this area on the ground, so my confidence in the training data I've generated is pretty low. -->
+
+<!-- -   Some classes, like Raphia swamp, are probably pretty solid, as they're easy to pick out, but the difference between seasonally flooded forest and blackwater swamp forest starts to get rather vague in the southeastern corner. -->
+
+<!--     -   Raphia is overclassified in the southern reaches of the Ndoki River. I'm not sure where this is coming from, but there are large areas of hardwood swamp being classified as Raphia. -->
+
+<!-- -   I think it's possible that this is where we're starting to pick up a third type of swamp: the permanently flooded, hardwood-dominated, peat-forming swamp described by Dargie, Crezee, Georgiou, and others. This isn't a type of vegetation I've visited, so I don't have any idea what it looks like in the satellite imagery. In conversation with Greta, this is probably an accurate assumption. -->
+
+<!-- -   I think there's far too much of the blackwater shrub forest class. I'm not sure which predictor is driving this, but I doubt this class is really this abundant. In particular, I'm suspicious of it occurring in large patches near the Sangha. It's certainly not impossible though. -->
+
+<!-- Next: Keep working on improving the classification by playing with various tuning parameters, adjusting the training data, and experimenting with different predictor variables. Once I've got something I'm reasonably happy with, I'd like to use Selena Georgiou's technique (2022,2024) for mapping water level fluctuations under the forest canopy using ALOS-PALSAR data. Without long-term in-situ measurements, this is likely the best data we're going to get for flooding regime. -->
+
+```{r Elevation Transects and Vegetation, eval=FALSE, include=FALSE}
+library(raster)
+library(terra)
+library(TTR)
+####Load the raster data####
+#DEM
+# fn1<-file.choose()
+image1<-rast("C:/Users/s2605933/OneDrive - University of Edinburgh/Canopy Segmentation/nasadem_wgs84")
+# NAvalue(image1)
+names(image1)<-"DEM" #Change name to something more reasonable
+image1<-as.numeric(image1) #set the datatype
+#Classified Image
+# fn2<-file.choose()
+image2<-rast("C:/Users/s2605933/OneDrive - University of Edinburgh/Canopy Segmentation/Sangha_2024_LULC_Map_smooth_9c.tif")
+#Get NA value for image2
+# NAvalue(image2)
+names(image2)<-"Classification" #Change name to something readable
+image2<-as.factor(image2)
+levels(image2)<- data.frame(id=0:9, Classification=c("Cloud","Urban","Water","Blackwater Shrub Forest","Blackwater Swamp Forest",
+                                                     "Gilbertiodendron Forest","Raphia Swamp","Seasonally Flooded Forest",
+                                                     "Terre Ferme Forest","Grass Herbaceous Vegetation"))#set the datatype to factor and define the levels.
+#Get metadata for image2
+image2
+
+#import HAND as image3
+image3<-rast("C:/Users/s2605933/OneDrive - University of Edinburgh/Canopy Segmentation/HAND.tif")
+# NAvalue(image1)
+names(image3)<-"HAND" #Change name to something more reasonable
+# datatype(image1)<- #set the datatype
+image3<-resample(image3,image2,method = "near")
+#Stack the images
+image1<-resample(image1,image2, method = "near")
+# image2<-extend(image2,image1)
+# image1<-crop(image1,extent(image2))
+MultiBand<-c(image1,image2,image3)
+
+####Extract Values along a Transect####
+# designate two transect lines by long/lat
+cds1 <- rbind(c(15.87997, 1.975), c(16.75008, 1.975))
+cds2 <- rbind(c(15.87997, 1), c(16.75008, 1))
+lines_list<-list(cds1,cds2)
+transects<-terra::vect()
+
+for (coords in lines_list) {
+  line <- vect(coords, type = "lines")
+  transects <- rbind(transects, line)
+}
+
+# plot the lines to confirm placement
+plot(MultiBand$DEM,legend = FALSE, main = "DEM", col=hcl.colors(300,palette = "viridis", alpha = NULL))
+plot(MultiBand$HAND,legend = T, main = "HAND", col=hcl.colors(1000,palette = "PuOr", alpha = NULL))
+plot(MultiBand$Classification,legend = T, main = "Classification", col=(c("grey","cyan","cornflowerblue","magenta", "darkblue","tan","yellow","maroon","darkgreen","lightgreen", alpha = NULL)))
+plot(transects, add = TRUE,col = "red")
+
+# and return a list whose length is equal to the number of line segments,
+# and each list element is a matrix with a column for each raster layer
+TransExtract <- extractAlong(MultiBand, transects,ID = T, xy = T, online = T, bilinear = F)
+TransExtract<-TransExtract[is.na(TransExtract$DEM)==F,]
+head(TransExtract)
+#Calculate moving averages to smooth things out a little (optional)
+movingN <- 20 # define the n for the moving average calculations
+TransExtract$SMA <- SMA(TransExtract$DEM,
+                        n = movingN)
+TransExtract <- TransExtract[movingN:length(TransExtract$SMA), ] # remove first n-1 points
+TransExtract$Classification<-as.factor(TransExtract$Classification)
+TransExtract$Codes<-as.integer(plyr::mapvalues(TransExtract$Classification,from = levels(TransExtract$Classification), to = c(0:9)))
+TransExtract1 <- as.data.frame(with(TransExtract,cbind(embed(ID,2),embed(x,2),embed(SMA,2),embed(HAND,2),embed(Codes,2)))) #Codes is important here, as factors and characters are not accepted. Ugh
+colnames(TransExtract1) <- c('ID','ID2','xend','x','ElevEnd','Elev',"HANDend","HAND",'ClassEnd','Class')
+TransExtract1$Class<-as.factor(TransExtract1$Class)
+TransExtract1$Classification<-plyr::mapvalues(TransExtract1$Class,to = levels(TransExtract$Classification)[c(2:9)], from = c(2:9)) #Back to character strings for future labeling.
+####Plot elevation transects####
+# TransExtract %>% filter(ID == 1) %>% 
+#   ggplot(aes(x = x)) +
+#   geom_ribbon(aes(ymin = 300, ymax = SMA),fill = "blue")+
+#   labs(x = "Longitude",
+#   y = "Elevation (m ASL)")
+
+#Transect 1: Elevation Vs Distance and LandCover
+ggplot(TransExtract1 %>% filter(ID==1)) + 
+  geom_segment(aes(x = x,y = Elev,xend = xend,yend = ElevEnd,colour = Classification),linewidth = 1.1)+
+  scale_color_manual(values = c("Cloud" = "grey",
+                                "Urban" = "cyan",
+                                "Water" = "cornflowerblue",
+                                "Blackwater Shrub Forest" = "magenta",
+                                "Blackwater Swamp Forest" = "darkblue",
+                                "Gilbertiodendron Forest" = "tan",
+                                "Raphia Swamp" = "yellow",
+                                "Seasonally Flooded Forest" = "maroon",
+                                "Terre Ferme Forest" = "darkgreen",
+                                "Grass Herbaceous Vegetation" = "lightgreen"))+
+  labs(title = "Ekounou Transect", x = "Longitude", y = "Elevation (m ASL)")
+
+#Transect 1: HAND vs. Distance and LandCover. Ugly and not useful.
+ggplot(TransExtract1 %>% filter(ID==1)) +
+  geom_segment(aes(x = x,y = HAND,xend = xend,yend = HANDend,colour = Classification),linewidth = 1.1)+
+  scale_color_manual(values = c("Cloud" = "grey",
+                                "Urban" = "cyan",
+                                "Water" = "cornflowerblue",
+                                "Blackwater Shrub Forest" = "magenta",
+                                "Blackwater Swamp Forest" = "darkblue",
+                                "Gilbertiodendron Forest" = "tan",
+                                "Raphia Swamp" = "yellow",
+                                "Seasonally Flooded Forest" = "maroon",
+                                "Terre Ferme Forest" = "darkgreen",
+                                "Grass Herbaceous Vegetation" = "lightgreen"))+
+  labs(title = "Ekounou Transect", x = "Longitude", y = "HAND Index")
+
+#Transect 2
+# ggplot(TransExtract1 %>% filter(ID==2)) + 
+#   geom_segment(aes(x = x,y = Elev,xend = xend,yend = ElevEnd))+ 
+# geom_point(data = TransExtract %>% filter(ID==2),aes(x = x,y = SMA, colour = Classification))+
+#   scale_color_manual(values = c("Cloud" = "grey",
+#                                 "Urban" = "cyan",
+#                                 "Water" = "cornflowerblue",
+#                                 "Blackwater Shrub Forest" = "magenta",
+#                                 "Blackwater Swamp Forest" = "darkblue",
+#                                 "Gilbertiodendron Forest" = "tan",
+#                                 "Raphia Swamp" = "yellow",
+#                                 "Seasonally Flooded Forest" = "maroon",
+#                                 "Terre Ferme Forest" = "darkgreen",
+#                                 "Grass Herbaceous Vegetation" = "lightgreen"))+
+#   labs(title = "Ekounou Transect", x = "Longitude", y = "Elevation (m ASL)")
+
+# 
+#Boxplots of HAND and vegetation classes. 
+#For Just Transect 1
+ggplot(TransExtract1 %>% filter(ID==1))+
+  geom_boxplot(aes(x=Classification,y=Elev,group=Classification,fill=Classification))+
+  scale_fill_manual(values = c("Cloud" = "grey",
+                               "Urban" = "cyan",
+                               "Water" = "cornflowerblue",
+                               "Blackwater Shrub Forest" = "magenta",
+                               "Blackwater Swamp Forest" = "darkblue",
+                               "Gilbertiodendron Forest" = "tan",
+                               "Raphia Swamp" = "yellow",
+                               "Seasonally Flooded Forest" = "maroon",
+                               "Terre Ferme Forest" = "darkgreen",
+                               "Grass Herbaceous Vegetation" = "lightgreen"))+
+  # stat_compare_means(method = "anova")+
+  labs(title = "Ekounou Transect", x = "Forest Type", y = "Elevation")
+
+#For whole image
+# MultiBandDF<-terra::as.data.frame(MultiBand,na.rm = TRUE) #Converting the whole raster to a dataframe is extremely memory intensive and probably not useful.
+#Randomly sampling an arbitrarily large number of points
+SampPoints<-spatSample(MultiBand,
+                       size = 10000,
+                       method = "random",
+                       na.rm = T,
+                       as.df = T,
+                       values = T,
+                       xy = T) %>% rename(lon = x, lat = y) %>% as_tibble()
+SampPoints
+
+ggplot(SampPoints %>% filter(Classification !="Cloud"))+
+  geom_boxplot(aes(x=Classification,y=HAND,group=Classification,fill=Classification),
+               outliers = FALSE)+
+  scale_fill_manual(values = c("Cloud" = "grey",
+                               "Urban" = "cyan",
+                               "Water" = "cornflowerblue",
+                               "Blackwater Shrub Forest" = "magenta",
+                               "Blackwater Swamp Forest" = "darkblue",
+                               "Gilbertiodendron Forest" = "tan",
+                               "Raphia Swamp" = "yellow",
+                               "Seasonally Flooded Forest" = "maroon",
+                               "Terre Ferme Forest" = "darkgreen",
+                               "Grass Herbaceous Vegetation" = "lightgreen"))+
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 10))+
+  # stat_compare_means(comparisons = ,method = "anova")+
+  labs(title = "Comparison of HAND values by landcover Class for 10,000 randomly sampled points across the classified area.", x = "Landcover Class", y = "HAND Index")
+
+#Highest HAND index SFF Points
+plot(MultiBand$HAND,legend = T, main = "HAND", col=hcl.colors(1000,palette = "PuOr", alpha = NULL))
+plot(SampPoints %>% filter(Classification=="Seasonally Flooded Forest"),x="lat",y="lon", add = TRUE,col = "red")
+
+
+```
+
+## Discussion
+
+-   Lower diversity in SFF and PFTF is consistent with other research in the Amazon and Congo (Arias et al., 2018; Ifo et al., 2018; Mori et al., 2021).
+
+-   We'd expect to see less diversity in places with longer flooding durations (Junk, probably). We saw this, but it wasn't a particularly strong signal. The other thing we're lacking at the moment is a gradient of flooding influence. Researchers in the Amazon love to harp on about this, but everything I've seen in the Sangha Trinational seems suggestive of a much more binary, on-off flooding regime.
+
+-   The *Guibourtia* dominated forests we sampled appear to be the same as those documented by Ifo et al. (2018) and Évrard (1968).
+
+-   Lower evenness in both flooded forests, perhaps due to physiological constraints favouring a smaller number of specialists who go on to dominate.
+
+-   Stem density and basal area are not significantly different in SFF compared to TFF in any size class.
+
+-   AGB in both permanently and seasonally flooded forests can be comparable to TFF, suggesting that these forests could be significant for carbon sequestration, even setting aside potential peat deposits.
+
+-   A number of species occur in both SFF and TFF, but none occupied a truly intermediate position in our NMDS analysis (Figure 14). Perhaps even the generalists show a degree of specialization.
+
+-   Lots of lianas concurs with Gentry (1991): central African seasonally flooded forests have some of the highest density of large lianas anywhere in the world. Why this should be so remains unclear. Lianas are a potentially important and often ignored component of AGB (Gerwing *et al.* 2000).
+
+<!-- -   Mapping is going okay, but I wouldn't bet my life on it. Assuming the patterns we're seeing *are* accurate, a few observations: -->
+
+<!--     -   SFF covers roughly the same area as monodominant *Gilbertiodendron* forest. -->
+
+<!--     -   PFLF also covers a substantial area, which is particularly interesting given the amount of large mammal activity we observed in the area. -->
+
+<!--     -   Neither of these areas have the same order of magnitude as TFF, but they're still pretty significant. -->
+
+## Conclusion
+
+-   Forested wetlands in the Congo Basin are little known, and appear to possess a greater degree of heterogeneity than previously thought. This study covers a pretty limited geographic area, but even so, we've got at least three distinct forested wetland types, not including Raphia.
+
+-   There are species found in seasonally flooded forests and permanently flooded swamps that grow nowhere else on earth, and we don't yet know what we don't know about their ecology.
+
+-   These ecosystems have generally been ignored by scientists (bad) and industry (good) because they're rather difficult places to work, but they've long been important to the people who live there, and the wildlife that depend on them for habitat.
+
+-   Any conversation about forest conservation needs to include these forests alongside Terre Ferme counterparts, while being mindful of their importance to traditional indigenous lifestyles. At current low population densities, current levels of resource extraction for subsistence and local commerce are probably sustainable, but if somebody gets a logging concession in there it's all going to fall apart.
+
+-   Remote sensing is basically guesswork.
