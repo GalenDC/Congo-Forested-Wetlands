@@ -1,7 +1,7 @@
 ---
 title: "Structure and Tree Species Composition of Three Forested Wetlands in the Republic of the Congo"
 author: "Galen Costomiris"
-date: "`r Sys.Date()`"
+date: "10-04-2026"
 output: 
   html_document: 
     fig_width: 8
@@ -61,21 +61,19 @@ library(ggtext)
 
 ```{r Data management, include=TRUE}
 ####Import and Merger of Zone C and SFF Plots####
-# SFF_Plot_Data <- read.csv("Plot Data With Coords.csv")
-SFF_Plot_Data<- read_excel(here::here("Flooded Forest Data.xlsx"),
-                           sheet=1)
+# Wetland_Plot_Data <- read.csv("Plot Data With Coords.csv")
+Wetland_Plot_Data<- read.csv(here::here("Wetland Plot Data.csv"))
 
-SFF_Plot_Data<- dplyr::select(SFF_Plot_Data,c("Plot","Subplot","Tag","Species","DBH","Height"))
+Wetland_Plot_Data<- dplyr::select(Wetland_Plot_Data,c("Plot","Subplot","Tag","Species","DBH","Height"))
 
 
-Zone_C_Data <- read_excel(here::here("Terre Ferme Data.xlsx"), 
-                          sheet = 1)
+TF_Plot_Data <- read.csv(here::here("Terre Ferme Data.csv"))
 
-names(Zone_C_Data)<-names(SFF_Plot_Data)
-# View(Zone_C_Data)
-Zone_C_Data$Height<-""
+names(TF_Plot_Data)<-names(Wetland_Plot_Data)
+# View(TF_Plot_Data)
+TF_Plot_Data$Height<-""
 #Bind the two dataframes together
-PlotData_All<-rbind(SFF_Plot_Data,Zone_C_Data)
+PlotData_All<-rbind(Wetland_Plot_Data,TF_Plot_Data)
 
 #Fix a name or two:
 PlotData_All$Species[PlotData_All$Species=="Pteleopsis hylodendron"]<-"Terminalia hylodendron"
@@ -87,7 +85,7 @@ PlotData_All<-PlotData_All %>% add_column(Fullname=PlotData_All$Species,.after =
 PlotData_All<-PlotData_All %>% add_column(genus=word(PlotData_All$Species,start = 1L,end = 1L,sep = fixed(" ")),.before = "Species")
 PlotData_All$Species<-word(PlotData_All$Fullname,start = 2L,end = 2L,sep = fixed(" "))
 
-PlotData_All<-add_column(PlotData_All,"Type"=c(rep("SFF",nrow(SFF_Plot_Data)),rep("TFF",nrow(Zone_C_Data))),.after="Plot")
+PlotData_All<-add_column(PlotData_All,"Type"=c(rep("SFF",nrow(Wetland_Plot_Data)),rep("TFF",nrow(TF_Plot_Data))),.after="Plot")
 
 #Add another ID field
 PlotData_All$Plot2<-paste(PlotData_All$Type,PlotData_All$Plot,sep = "")
@@ -95,22 +93,17 @@ PlotData_All$Plot2<-paste(PlotData_All$Type,PlotData_All$Plot,sep = "")
 PlotData_All<-add_column(PlotData_All,.after = "Type","Type2" = plyr::mapvalues(PlotData_All$Plot2, from = c("SFF1","SFF2","SFF3","SFF4","SFF5","SFF6","SFF7","SFF8","SFF9","TFF1","TFF2","TFF3","TFF4","TFF5","TFF6","TFF7","TFF8","TFF9","TFF10","TFF11","TFF12","TFF13","TFF14","TFF15","TFF16","TFF17","TFF18","TFF19","TFF20"), to = c("Seasonally Flooded Forest","Seasonally Flooded Forest","Seasonally Flooded Forest","Seasonally Flooded Forest","Permanently Flooded Low Forest","Permanently Flooded Tall Forest","Permanently Flooded Low Forest","Permanently Flooded Tall Forest","Permanently Flooded Low Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest","Terre Ferme Forest")))
 
 #Remove trees with no diameter
-PlotData_All<-PlotData_All[is.na(PlotData_All$DBH)==F,]
+PlotData_All<-PlotData_All[!is.na(PlotData_All$DBH),]
 #Calculate basal area for each stem
 PlotData_All<-add_column(PlotData_All,"BA"=pi*(PlotData_All$DBH/200)^2,.after = "DBH")
-#Set height to numeric
+
+#Set data types
 PlotData_All$Height<-as.numeric(PlotData_All$Height)
-#Assigning bogus values to SFF plot 6 subplots. Due to difficult conditions, we didn't lay out subplots and used GPS instead.
-#Having subplot values is important later for filtering out big trees from the 1ha 'superplot'. 
-#It's a non-issue for SFF6, as we didn't do the 'superplot'.
-PlotData_All$Subplot[PlotData_All$Plot2=="SFF6"& is.na(PlotData_All$X)] <-999
-PlotData_All$Subplot[PlotData_All$Plot2=="SFF6"& PlotData_All$Tag==150]<-1
-#Amending the a-priori categorization of plots 5 and 6
 PlotData_All$Type<-as.factor(PlotData_All$Type)
 PlotData_All$Type2<-as.factor(PlotData_All$Type2)
 
 #Import Big Tree Plots (1 ha, >80 cm DBH) from Terre Ferme.
-#These are mainly for heights for the AGB calculations.
+#These are for heights for the AGB calculations.
 Big_TF<-read.csv(here::here("Big Tree Data.csv"))
 Big_TF<-Big_TF |> select(Plot,Tag,Species,Height,DBH)
 Big_TF$BA<-pi*(Big_TF$DBH/200)^2 #Height was recorded in cm
@@ -392,6 +385,22 @@ enviro<-data.frame(Plot2=rownames(AbundMatrix),Group = grps$`4 groups`)
 enviro$enviro<-plyr::mapvalues(enviro$Group,unique(enviro$Group),c("Seasonally Flooded Forest","Permanently Flooded Low Forest","Permanently Flooded Tall Forest","Terre Ferme Forest"))
 enviro$enviro<-as.factor(enviro$enviro)
 ```
+#### Site-Species correlational index
+
+```{r Site-Species correlational index, include=FALSE}
+#Assess species ecological preferences using correlation indices (fidelity) via Pearson’s phi coefficient of association (Chytrý et al. 2002)
+#Essentially: How strong is the preference for each species for each habitat?
+#The difference between this and the PBCC is that this uses a binary matrix (Presence/absence)
+phi<-multipatt(PAMatrix,
+               enviro$enviro,
+               func = "r.g", 
+               # max.order = 4,
+               control = how(nperm = 999),
+               allow.negative = T) #Test for habitat avoiders
+# view(phi$str)
+summary(phi)
+# summary(phi,alpha = 0.5)
+```
 
 #### NMDS
 
@@ -411,7 +420,6 @@ site.scores$Site<-enviro$Plot2
 site.scores$`Forest Type`<-enviro$enviro
 species.scores<-as.data.frame(mds.df[['species']])
 species.scores$species<-row.names(species.scores)
-enviro.scores<-as.data.frame(scores(en, "vectors"))# * ordiArrowMul(en)
 
 ####Produce shortened lists of species to visualize on the NMDS####
 #Species which have a significant pearson's phi association with a forest type.
@@ -653,24 +661,6 @@ kables(list(
 )
 ```
 
-#### Indicator Species
-
-```{r Site-Species correlational index, include=FALSE}
-#Assess species ecological preferences using correlation indices (fidelity) via Pearson’s phi coefficient of association (Chytrý et al. 2002)
-#Essentially: How strong is the preference for each species for each habitat?
-#The difference between this and the PBCC is that this uses a binary matrix (Presence/absence)
-phi<-multipatt(PAMatrix,
-               enviro$enviro,
-               func = "r.g", 
-               # max.order = 4,
-               control = how(nperm = 999),
-               allow.negative = T) #Test for habitat avoiders
-# view(phi$str)
-summary(phi)
-# summary(phi,alpha = 0.5)
-```
-
-
 ```{r Species overlap within and between forest types using Jaccard similarity index}
 jaccard<-vegan::vegdist(PAMatrix,method = "jaccard")
 # autoplot(jaccard)#The signal seems pretty clear.
@@ -800,6 +790,7 @@ N_Big<-PlotData_All %>%
   group_by(Plot2,Fullname) %>%
   summarise(n=n(),#No multiplication needed, as these are already 1 ha plots
             BA=sum(BA))
+
 N_Big<-rbind(N_Big,PlotData_All %>% 
                filter(DBH>=80 & Plot2=="SFF6") %>% 
                group_by(Plot2,Fullname) %>% 
@@ -810,9 +801,12 @@ N_Big_TF<-Big_TF %>%
   filter(DBH>=80) %>% 
   group_by(Plot,Fullname) %>% 
   summarise(n=n(),#No multiplication needed, as these are already 1 ha plots
-            BA=sum(BA))
+            BA=sum(BA)) |> ungroup()
 
 names(N_Big_TF)<-names(N_Big)
+
+N_Big_TF<-N_Big_TF |> mutate(Plot2 = paste0("TFF",Plot2))
+
 N_Big<-rbind(N_Big,N_Big_TF)
 CountBig<-pivot_wider(N_Big,id_cols = Plot2,names_from = Fullname,values_from = n)
 CountBig[is.na(CountBig)]<-0
@@ -1047,7 +1041,7 @@ library(BIOMASS)
 
 #Correct taxonomy
 createCache(getwd())
-Taxo_Dens<-correctTaxo(genus=PlotData_All$genus,species = PlotData_All$Species, useCache=T,verbose = T)
+Taxo_Dens<-BIOMASS::correctTaxo(genus=PlotData_All$genus,species = PlotData_All$Species, useCache=NULL,verbose = T)
 
 PlotData_All$genusCorr<-Taxo_Dens$genusCorrected
 PlotData_All$speciesCorr<-Taxo_Dens$speciesCorrected
